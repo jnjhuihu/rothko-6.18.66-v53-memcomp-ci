@@ -10,7 +10,7 @@
 - memcomp 来源：`Kinaxie/memcomp` 6.18.39 单 squash 补丁（130 文件 = 104 新增 + 26 修改，195 hunks）
 - 31 个 v53 基准源文件的 git blob SHA 已通过 GitHub API 逐一核对（31/31 OK）
 
-> 本机（Windows）没有 Linux 内核编译环境，**未实际编译**；以下内容基于静态适配与人工核对，编译期风险见文末。
+> 0007 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
 
 ## 目录结构
 
@@ -19,14 +19,11 @@ k70u-memcomp/rothko-6.18.66-v53/
 ├── overlay/                 130 个 memcomp 文件 + 修改后的 rothko_gki.fragment（完整文件，直接覆盖 common/）
 ├── bugfix/
 │   ├── overlay/             v53 设备修复（完整文件，memcomp 之后覆盖 common/）
-│   └── manifest.tsv         bugfix 基线清单（5 个 modify）
+│   └── manifest.tsv         bugfix 基线清单（4 个 modify）
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
-│   ├── 0003-rothko-v53-charger-usb-dcp.patch                 充电修复（见下）
-│   ├── 0004-rothko-v53-touch-fod-finger-status.patch         触摸/指纹修复（见下）
-│   ├── 0005-rothko-v53-touch-fod-lift.patch                  指纹卡死修复（见下）
-│   └── 0006-rothko-v53-touch-ghost-filter.patch              侧滑幽灵触点过滤（见下）
+│   └── 0007-rothko-v53-touch-usb.patch                   设备修正，直接应用于 v53
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -37,91 +34,28 @@ k70u-memcomp/rothko-6.18.66-v53/
 └── README.md
 ```
 
-## bugfix 阶段（v53 设备修复，`bugfix/`）
+## 0007 设备修正
 
-首次构建上机后确认的充电问题修复（apply.sh 在 memcomp overlay 之后应用，基线校验/备份/回滚机制与 memcomp 相同）：
+0007 按 v53 原始文件生成，取代 0003 到 0006，旧版本保留在 Git 历史中。两种应用方式均使用同一组四个设备文件。请从干净的 v53 开始，避免在旧补丁上叠加。
 
-### 1. `drivers/extcon/extcon-mtk-usb.c` — 强制 `bypss_typec_sink = true`
+### USB 与充电
 
-v53 的 DT 没有 `mediatek,bypss-typec-sink` 属性，sink 接入时直接切 `USB_ROLE_DEVICE`，
-gadget D+/D- 上拉与 BC1.2 检测竞争，导致：
+- 沿用板级设备树的 `mediatek,bypss-typec-sink` 设置。通过 `primary_chg` 的实际 BC1.2 分类选择 USB 数据角色，移除对固定 `TYPE=USB` 的推断。已建立的 PD 连接优先使用对端的 USB 通信能力。
+- 在新接入的前 500 ms 内暂缓启用设备数据角色，给 PD 识别留出时间。若后续确认是纯充电器，撤销暂定的数据角色。保留主机、拔线及数据角色切换处理。
+- 恢复原始 MT6375 驱动，使用 `/sys/class/power_supply/primary_chg/usb_type` 和 `/sys/class/power_supply/usb/real_type` 观察分类。保留所有充电电流、快充退出、温控及安全联锁条件。硬件若持续把充电器识别为 SDP，软件仍按数据口处理。
+- 用原装充电器重点复测高电量段，并用电脑分别验证 USB 数据、ADB、拔插与 OTG。是否能正常越过 95% 仍需实测。
 
-- 充电时弹“USB 配置中”；
-- `keep_usb_data()` 把 DCP 强报为 SDP，`/sys/class/power_supply/usb/real_type` 显示 `USB` 而不是 `USB_DCP`。
+### FT3683 侧滑
 
-修复后等 BC1.2/PD 分类完成，仅 SDP/CDP 才进 `USB_ROLE_DEVICE`；DCP/PD 纯充电保持
-`USB_ROLE_NONE`，不再触发“USB 配置中”。
+取消 0006 的并发触点等待。手势区域单指起步时，前 32 ms 且两个方向位移均小于 4 像素时，暂时保持纵向占优的小幅移动的起点 Y。首次水平位移占优、离开窗口或多指触摸即退出。保留真实横坐标，游戏模式、指纹和原始数据模式绕过处理。针对本机竖屏手势区域，横屏边缘操作需要复测。
 
-### 2. `drivers/power/supply/mt6375-charger.c` — `usb` psy 上报 `USB_TYPE`
+`/sys/bus/spi/devices/spi6.0/edge_start_filter` 默认为 1。向该节点写入 0 可关闭，写入 1 可恢复。切换后用下一次手势比较。开关不会修改固件，重启后恢复默认值。
 
-v53 的 `rothko_usb` psy 属性表缺 `POWER_SUPPLY_PROP_USB_TYPE`，且 desc 无 `.usb_types`，
-userspace 无法读取充电协议。修复：属性表加 `POWER_SUPPLY_PROP_USB_TYPE`（返回当前
-`type`），desc 加 `.usb_types = MT6375_CHG_PSY_USB_TYPES`（UNKNOWN|SDP|CDP|DCP）。
+### 息屏指纹
 
-上机验证：
+保留唤醒时的写优先退出及 `touch_finger_status` 节点。恢复 SPI 后先处理等待中的唤醒事件。追踪手势槽与真实触点的交接，处理没有单独抬起包的情况。若 500 ms 内未收到正常触摸帧，释放残留手势槽并复查控制器状态。连续两次读取失败或仍处于手势模式时进行一次恢复。再次息屏设置手势遇到 CRC 错误时允许一次复位重试。
 
-```bash
-cat /sys/class/power_supply/usb/real_type      # 充电器应显示 USB_DCP
-cat /sys/class/power_supply/usb/usb_type       # 应显示 Unknown SDP CDP DCP 与当前值
-```
-
-### 3. `drivers/input/touchscreen/rothko/ft3683/` — 手势退出写优先 + `touch_finger_status` 节点
-
-上机日志确认的两个触摸侧问题（dmesg `soft gesture exit failed: -74` 与 THP-HAL
-每 5 秒重试打开 `touch_finger_status` 失败）：
-
-- **`ft3683.c` 软退出改写优先**：`ft3683_exit_sleep_locked()` 在手指仍按住 FOD 时
-  亮屏，原实现先 `rmw_reg()`（先读）退出手势模式；控制器刚唤醒还在手势模式时读会
-  CRC 失败（-EBADMSG，实测 7 次亮屏 5+ 次失败），随即走硬复位（多耗 ~200ms）并
-  强制上报 FOD 抬起，指纹被判 "Up too fast"，必须按第二次。现改为与原厂
-  `fts_gesture_resume` 一致的纯写时序：直接写 `0xd0=0` 退手势、按缓存状态写
-  `0xcf`（清 suspend 位、保留 enable 位），不再触发硬复位。
-- **`xiaomi_touch_common.c` 补 `touch_finger_status` 节点**：v53 缺这个原厂节点，
-  THP-HAL 无限重试打不开。新增 RO 属性返回当前触点数（由 `ft3683_report()` 每次
-  中断统计，`ft3683_release_all()` 清零），变化时 `sysfs_notify()`。
-- **`xiaomi_touch_common.h`**：新增 `xiaomi_touch_report_finger_status()` 声明。
-
-上机验证：
-
-```bash
-dmesg | grep 'soft gesture exit'          # 修复后不应再出现 -74/硬复位
-ls /sys/class/touch/touch_dev/touch_finger_status   # 节点应存在
-cat /sys/class/touch/touch_dev/touch_finger_status  # 按住屏幕应为触点数
-```
-
-### 4. `drivers/input/touchscreen/rothko/ft3683/ft3683.c` — FOD 按压卡死补丁（0005，叠加在 0004 上）
-
-0004 上机验证发现的新症状：指纹解锁成功一次后，系统表现为手指一直按在指纹区，
-之后息屏/亮屏都无法再指纹解锁。根因：软退出成功后控制器退出手势模式，不再发
-手势抬起事件；若抬起发生在退出过程中（无普通触摸帧跟随），`fod_pressed`、
-`FT_FOD_KEY`、`BTN_TOUCH` 与手势 MT 槽位永久卡在按下态，指纹 HAL 一直认为
-手指未离开。
-
-修复（0004 原方案：靠 -74 失败后的硬复位兜底释放，0004 把失败消灭了，兜底也没了）：
-亮屏软退出后启动 500ms 延迟工作 `ft3683_fod_lift_work`，期间若没有任何新触摸帧
-（`frame_seq` 未变）且 FOD 仍处于按下态，补发一次合成抬起（复用
-`ft3683_release_all()`）。真实触摸会推进 `frame_seq`，自动取消释放；不会重现
-"Up too fast"（指纹 HAL 的读取在亮屏后数百毫秒内已完成）。
-
-上机验证：
-
-```bash
-dmesg | grep 'fod press latched'   # 出现即表示卡死发生且被合成抬起纠正
-# 息屏指纹解锁成功后立即再测：不应再出现"指纹区域一直被按住"的状态
-```
-
-### 5. `drivers/input/touchscreen/rothko/ft3683/ft3683.c` — 侧滑幽灵触点过滤（0006）
-
-上机 getevent 抓包定位的"侧滑有时无响应"根因：快速边缘滑动时控制器会偶发
-（~3.5%）输出一个 2-5 帧即消失的**幽灵第二触点**（与真实手指同帧共存，通常
-位于同侧边缘、主触点后方数百 px）。MIUI 手势窗口一旦收到双触点即 CANCEL
-返回手势——内核滑动流本身完整无丢帧，问题全在这个幽灵触点。
-
-修复：`ft3683_report()` 中，**在已有触点存在时新出现的并发触点**先扣留
-`FT_GHOST_HOLD_FRAMES`（5 帧，~36ms@120Hz）；窗口内消失的幽灵永不上报，
-存活超过窗口的真实第二触点正常上报（仅多 ~36ms 延迟）。第一个触点的上报
-路径零改动、零延迟；`last_seen[]` 镜像 `input_mt_sync_frame()` 的槽位生命
-周期，`release_all()` 清除扣留状态。上机验证：连续快速侧滑不应再出现无响应。
+建议测试连续息屏解锁、解锁后立刻触摸其他位置、快速息屏重试、始终按住不松手、双指同时按下与游戏模式。记录是否出现 `releasing stale FOD gesture slot`、`FOD exit still unresponsive` 或 `gesture CRC failure`。
 
 ## 配置改动（`arch/arm64/configs/rothko_gki.fragment`）
 
@@ -230,19 +164,19 @@ bash apply.sh --patch /path/to/workspace/common
 
 `apply.sh` 会：
 
-1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 2 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
+1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 4 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
 2. 将原文件备份到 `<common>/.memcomp_backup/`（只备份一次）；
 3. 把 `overlay/` 的 130 个文件 + fragment 复制到 `common/`；
-4. 再把 `bugfix/overlay/` 的 2 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
+4. 再把 `bugfix/overlay/` 的 4 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
 
 回滚：
 
 ```bash
 bash revert.sh /path/to/workspace/common
-# 恢复备份的 26+fragment+2 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
+# 恢复备份的 26+fragment+4 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0003-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0007-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 
@@ -308,9 +242,9 @@ grep -i swap /proc/meminfo | head
 
 说明：`/sys/kernel/mm/memcomp/` 由 `mm/memcomp.c` 创建；若初始化失败（如 zstd acomp 不可用）memcomp 会等待最多 10 秒然后尝试 zstd/禁用，需看 dmesg 与 `compressor` 节点是否存在。`stat` 为三个十进制字节数（逻辑字节、压缩后字节、分配池字节）。
 
-## 静态校验与未编译风险（重要）
+## 静态校验与潜在构建风险
 
-本交付**未经过 Linux 编译**，原因：本机为 Windows、无 Kleaf/Bazel/Clang 环境。已完成：
+以下为基线适配时的检查记录。
 
 - v53 基准 31 个文件均经 GitHub API blob SHA 核对（31/31）；
 - 130 个补丁文件的 hunk 匹配/冲突解决与人工语义审阅；

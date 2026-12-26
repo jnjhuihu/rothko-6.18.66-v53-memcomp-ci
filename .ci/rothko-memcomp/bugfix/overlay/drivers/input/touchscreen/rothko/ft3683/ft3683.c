@@ -16,7 +16,10 @@
 #include <linux/input.h>
 #include <linux/input/mt.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/limits.h>
+#include <linux/log2.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -137,17 +140,16 @@ struct ft3683 {
 	bool fod_gesture_slot_active;
 	u8 fod_id;
 	u32 fod_overlap;
-	/* 0005: synthesized FOD lift after a soft gesture exit (see
-	 * ft3683_fod_lift_work). */
+	/* A wake check belongs to one soft exit. The first complete touch
+	 * frame, a reset, sleep or TUI entry retires it. */
 	struct delayed_work fod_lift_work;
-	u32 fod_lift_seq;
-	u32 frame_seq;
-	/* 0006: edge-ghost suppression. Fast swipes make the controller emit
-	 * a spurious 2-5 frame second contact which cancels MIUI gesture
-	 * tracking. last_seen[] mirrors input_mt_sync_frame lifetimes;
-	 * ghost_hold[] counts held frames for not-yet-reported contacts. */
-	u32 last_seen[FT3683_POINTS];
-	u8 ghost_hold[FT3683_POINTS];
+	unsigned long fod_check_at;
+	bool fod_check_pending;
+	bool edge_start_filter;
+	bool edge_tracking;
+	u32 edge_x, edge_y;
+	u64 edge_ns;
+	unsigned long active_contacts;
 	bool aod_enabled;
 	bool charger_mode;
 	struct work_struct charger_work;
@@ -548,9 +550,16 @@ static void ft3683_report_key_pulse(struct input_dev *input, unsigned int code)
 	input_sync(input);
 }
 
+static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts);
+
 /* Caller holds ts->lock. */
 static void ft3683_set_fod_pressed_locked(struct ft3683 *ts, bool pressed)
 {
+	/* A HAL or register UP can arrive without a normal point packet. */
+	if (!pressed && ts->fod_gesture_slot_active) {
+		ft3683_release_fod_gesture_slot_locked(ts);
+		return;
+	}
 	if (ts->fod_pressed == pressed)
 		return;
 
@@ -584,6 +593,7 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
 		input_mt_sync_frame(input);
 		input_sync(input);
 		ts->fod_gesture_slot_active = false;
+		xiaomi_touch_report_finger_status(&ts->spi->dev, 0);
 	}
 	ts->fod_overlap = 0;
 	ts->fod_id = FT_FOD_ID_INVALID;
@@ -592,45 +602,63 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
 /* Caller holds ts->lock. */
 static void ft3683_release_all(struct ft3683 *ts)
 {
+	ts->edge_tracking = false;
+	ts->active_contacts = 0;
+	ts->fod_check_pending = false;
 	ft3683_release_fod_gesture_slot_locked(ts);
 	input_mt_sync_frame(ts->input);
 	input_sync(ts->input);
 	xiaomi_touch_report_finger_status(&ts->spi->dev, 0);
-	memset(ts->ghost_hold, 0, sizeof(ts->ghost_hold));
 }
 
 /*
- * 0005: 0004 made the wake-time gesture exit write-only, which keeps a
- * latched FOD press alive so an in-flight screen-off unlock finishes.
- * The side effect: once the controller leaves gesture mode it stops
- * emitting the gesture lift event, and if the finger already lifted no
- * normal-mode frame arrives either -- FT_FOD_KEY/BTN_TOUCH stay asserted
- * and the fingerprint HAL acts as if the finger never left the sensor.
- * If no touch frame shows up within the grace period, synthesize the
- * lift.  Frames bump frame_seq, so an active touch cancels the release.
+ * Only damp sub-slop vertical motion at the start of a single edge
+ * contact. Keep the actual X coordinate, all slots and all lifetimes.
+ * Leave the original stream alone once motion is clear. Distances are
+ * panel pixels scaled to input units, independent of the report rate.
  */
-#define FT_FOD_LIFT_DELAY_MS	500
+#define FT_EDGE_STRIP_PX	68
+#define FT_EDGE_JITTER_PX	4
+#define FT_EDGE_START_NS	(32ULL * NSEC_PER_MSEC)
 
-/* 0006: frames a second concurrent contact is held before being reported
- * (~36ms at 120Hz). Edge ghosts live 2-5 frames; real fingers survive. */
-#define FT_GHOST_HOLD_FRAMES	5
-
-static void ft3683_fod_lift_work(struct work_struct *work)
+static void ft3683_edge_start(struct ft3683 *ts, unsigned long contacts,
+			      u32 x, u32 *y, bool fod_down)
 {
-	struct delayed_work *dw = container_of(work, struct delayed_work, work);
-	struct ft3683 *ts = container_of(dw, struct ft3683, fod_lift_work);
+	u32 dx, dy, scale = ts->factor;
 
-	mutex_lock(&ts->pm_lock);
-	mutex_lock(&ts->lock);
-	if (!ts->suspended && !ts->pm_suspended && !ts->gesture_armed &&
-	    !ts->tui_active && ts->fod_pressed &&
-	    ts->frame_seq == ts->fod_lift_seq) {
-		dev_info(&ts->spi->dev,
-			 "fod press latched without lift event, releasing\n");
-		ft3683_release_all(ts);
+	if (!ts->edge_start_filter || !is_power_of_2(contacts) ||
+	    ts->raw_enabled || fod_down || ts->fod_pressed ||
+	    READ_ONCE(ts->game_modes[XIAOMI_TOUCH_MODE_GAME_MODE])) {
+		ts->edge_tracking = false;
+		return;
 	}
-	mutex_unlock(&ts->lock);
-	mutex_unlock(&ts->pm_lock);
+
+	if (!ts->active_contacts) {
+		/* Exclude status and bottom navigation regions on rothko. */
+		ts->edge_tracking = (x - ts->coords[0] < FT_EDGE_STRIP_PX * scale ||
+				     ts->coords[2] - x < FT_EDGE_STRIP_PX * scale) &&
+				    *y - ts->coords[1] >= 276 * scale &&
+				    ts->coords[3] - *y >= 94 * scale;
+		if (ts->edge_tracking) {
+			ts->edge_x = x;
+			ts->edge_y = *y;
+			ts->edge_ns = ktime_get_ns();
+		}
+		return;
+	}
+	if (!ts->edge_tracking)
+		return;
+
+	dx = max(x, ts->edge_x) - min(x, ts->edge_x);
+	dy = max(*y, ts->edge_y) - min(*y, ts->edge_y);
+	if (contacts != ts->active_contacts ||
+	    ktime_get_ns() - ts->edge_ns >= FT_EDGE_START_NS ||
+	    max(dx, dy) >= FT_EDGE_JITTER_PX * scale || (dx && dx >= dy)) {
+		ts->edge_tracking = false;
+		return;
+	}
+	if (dy > dx)
+		*y = ts->edge_y;
 }
 
 /*
@@ -679,8 +707,7 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 	struct input_dev *input = ts->input;
 	u8 type = data[1] >> 4;
 	u8 count = data[1] & 0x0f;
-	unsigned long seen = 0;
-	u32 seen_now = 0;
+	unsigned long seen = 0, contacts = 0;
 	unsigned int step, base, records, i;
 	bool has_contact = false;
 	bool fod_slot_up = false;
@@ -721,7 +748,6 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 	for (i = 0; i < records; i++) {
 		const u8 *p = data + base + i * step;
 		u8 id = p[2] >> 4;
-		u8 ev = p[0] >> 6;
 
 		/* Stock fts_irq_handler stops scanning type-0 slots at id >= max_points. */
 		if (type == 0 && id >= ts->max_points) {
@@ -732,49 +758,18 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 			continue;
 		if (id >= ts->max_points || test_and_set_bit(id, &seen))
 			return -EPROTO;
-		if (ev == 0 || ev == 2)
-			seen_now |= BIT(id);
+		if ((p[0] >> 6) == 0 || (p[0] >> 6) == 2)
+			contacts |= BIT(id);
 	}
-
-	/* 0006: contacts absent from this frame were lifted by
-	 * input_mt_sync_frame(); drop any stale hold on them. */
-	for (i = 0; i < ts->max_points; i++)
-		if (!(seen_now & BIT(i)))
-			ts->ghost_hold[i] = 0;
 
 	for (i = 0; i < records; i++) {
 		const u8 *p = data + base + i * step;
 		u8 id = p[2] >> 4;
 		u8 event = p[0] >> 6;
 		u32 x, y, pressure, major, minor, width_major, width_minor;
-		bool contact = event == 0 || event == 2;
-		bool live = ts->frame_seq > 0 &&
-			    ts->last_seen[id] == ts->frame_seq - 1;
 
 		if (ft3683_slot_empty(p, type))
 			continue;
-
-		/*
-		 * 0006: a contact that appears while another one is already
-		 * on the panel is held back for FT_GHOST_HOLD_FRAMES frames.
-		 * Fast edge swipes make the controller emit a spurious second
-		 * contact that dies within a few frames; reporting it hands
-		 * MIUI two pointers and cancels the back gesture. Micro
-		 * contacts that lift inside the hold window are never
-		 * reported; the first concurrent contact is never delayed.
-		 */
-		if (ts->ghost_hold[id]) {
-			if (!contact) {
-				ts->ghost_hold[id] = 0;
-				continue;
-			}
-			if (++ts->ghost_hold[id] < FT_GHOST_HOLD_FRAMES)
-				continue;
-			ts->ghost_hold[id] = 0;
-		} else if (contact && !live && (seen_now & ~BIT(id))) {
-			ts->ghost_hold[id] = 1;
-			continue;
-		}
 
 		input_mt_slot(input, id);
 		input_mt_report_slot_state(input, MT_TOOL_FINGER,
@@ -786,7 +781,6 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 		}
 		has_contact = true;
 		fingers++;
-		ts->last_seen[id] = ts->frame_seq;
 		if (type == 2) {
 			x = ((p[0] & 0x0f) << 12) | (p[1] << 4) | (p[4] >> 4);
 			y = ((p[2] & 0x0f) << 12) | (p[3] << 4) | (p[4] & 0x0f);
@@ -823,6 +817,7 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 		}
 		x = clamp(x, ts->coords[0], ts->coords[2]);
 		y = clamp(y, ts->coords[1], ts->coords[3]);
+		ft3683_edge_start(ts, contacts, x, &y, fod_down);
 		if (ts->fod_overlap == FT_FOD_OVERLAP_AREA &&
 		    (ts->fod_id == FT_FOD_ID_INVALID || id == ts->fod_id)) {
 			width_major = FT_FOD_OVERLAP_AREA;
@@ -843,6 +838,15 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 		input_report_abs(input, ABS_MT_WIDTH_MAJOR, width_major);
 		input_report_abs(input, ABS_MT_WIDTH_MINOR, width_minor);
 	}
+	/* DROP_UNUSED retires missing slots even without an explicit UP.
+	 * A different active finger must not keep the old FOD key down. */
+	if (ts->fod_id < ts->max_points && !(contacts & BIT(ts->fod_id)))
+		fod_slot_up = true;
+	ts->active_contacts = contacts;
+	if (!contacts)
+		ts->edge_tracking = false;
+	ts->fod_gesture_slot_active = false;
+	ts->fod_check_pending = false;
 	xiaomi_touch_report_finger_status(&ts->spi->dev, fingers);
 	input_mt_sync_frame(input);
 	if (fod_down && has_contact && !fod_slot_up) {
@@ -867,7 +871,6 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 	} else {
 		input_sync(input);
 	}
-	WRITE_ONCE(ts->frame_seq, ts->frame_seq + 1);
 	return 0;
 }
 
@@ -920,6 +923,7 @@ static void ft3683_handle_gesture_locked(struct ft3683 *ts)
 				ts->fod_id = slot;
 				ts->fod_overlap = FT_FOD_OVERLAP_AREA;
 				ts->fod_gesture_slot_active = true;
+				xiaomi_touch_report_finger_status(&ts->spi->dev, 1);
 				ts->fod_pressed = true;
 
 				input_mt_slot(input, slot);
@@ -937,6 +941,7 @@ static void ft3683_handle_gesture_locked(struct ft3683 *ts)
 				input_report_abs(input, ABS_MT_WIDTH_MINOR,
 						 FT_FOD_OVERLAP_AREA);
 				input_report_abs(input, ABS_MT_PRESSURE, area);
+				input_mt_sync_frame(input);
 				input_sync(input);
 				if (newly_pressed)
 					xiaomi_touch_report_fod(&ts->spi->dev, true);
@@ -1054,6 +1059,32 @@ static ssize_t firmware_version_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(firmware_version);
 
+static ssize_t edge_start_filter_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct ft3683 *ts = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ts->edge_start_filter));
+}
+
+static ssize_t edge_start_filter_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct ft3683 *ts = dev_get_drvdata(dev);
+	bool enable;
+	int ret = kstrtobool(buf, &enable);
+
+	if (ret)
+		return ret;
+	mutex_lock(&ts->lock);
+	WRITE_ONCE(ts->edge_start_filter, enable);
+	ts->edge_tracking = false;
+	mutex_unlock(&ts->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(edge_start_filter);
+
 static void ft3683_power_off(void *arg)
 {
 	struct ft3683 *ts = arg;
@@ -1105,6 +1136,8 @@ static bool ft3683_wants_gesture(struct ft3683 *ts)
 		ts->nonui_mode == 0);
 }
 
+static void ft3683_restore_modes_locked(struct ft3683 *ts, bool after_reset);
+
 /* Caller holds pm_lock (never ts->lock, so disable_irq cannot deadlock irq). */
 static int ft3683_enter_sleep_locked(struct ft3683 *ts)
 {
@@ -1115,8 +1148,11 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
 	if (ts->suspended || ts->tui_active)
 		return 0;
 	if (ft3683_wants_gesture(ts)) {
+		bool retried = false;
+
 		mutex_lock(&ts->lock);
 		ft3683_release_all(ts);
+arm_gesture:
 		ret = 0;
 		for (i = 0; i < ARRAY_SIZE(gesture_regs) && !ret; i++)
 			ret = ft3683_write_reg(ts, gesture_regs[i], 0xff);
@@ -1129,6 +1165,19 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
 		if (!ret)
 			ret = ft3683_rmw_reg(ts, FT_REG_FOD,
 					     FT_FOD_ENABLE_BIT, ts->fod_enabled);
+		/* A quick re-blank can beat the wake check. Recover once
+		 * on a CRC failure while no touch session is active. */
+		if (ret == -EBADMSG && !retried) {
+			retried = true;
+			dev_warn(&ts->spi->dev, "gesture CRC failure, retry after reset\n");
+			ft3683_reset(ts, false);
+			ret = ft3683_identify(ts);
+			if (!ret) {
+				ft3683_ensure_point_mode(ts);
+				ft3683_restore_modes_locked(ts, true);
+				goto arm_gesture;
+			}
+		}
 		if (!ret) {
 			ts->gesture_armed = true;
 			mutex_unlock(&ts->lock);
@@ -1154,11 +1203,13 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
 }
 
 /* Caller holds pm_lock and ts->lock after controller wake/reset. */
-static void ft3683_restore_modes_locked(struct ft3683 *ts)
+static void ft3683_restore_modes_locked(struct ft3683 *ts, bool after_reset)
 {
 	int ret;
 
-	if (ts->fod_enabled) {
+	/* Soft exit just wrote 0xcf. Reading it back mid-transition can
+	 * fail CRC and waste the active fingerprint capture window. */
+	if (after_reset && ts->fod_enabled) {
 		ret = ft3683_rmw_reg(ts, FT_REG_FOD, FT_FOD_ENABLE_BIT, true);
 		if (ret)
 			dev_warn(&ts->spi->dev, "restore FOD reg failed: %d\n", ret);
@@ -1192,6 +1243,69 @@ static void ft3683_restore_modes_locked(struct ft3683 *ts)
 					 rate, ret);
 		}
 	}
+}
+
+#define FT_FOD_LIFT_DELAY_MS	500
+
+/* The soft-exit writes can succeed even though subsequent reads fail.
+ * Only check a silent transition, under the same locks as resume. */
+static void ft3683_fod_lift_work(struct work_struct *work)
+{
+	struct ft3683 *ts = container_of(to_delayed_work(work), struct ft3683,
+					fod_lift_work);
+	u8 mode = 0;
+	int ret;
+
+	mutex_lock(&ts->pm_lock);
+	mutex_lock(&ts->lock);
+	if (!ts->fod_check_pending || time_before(jiffies, ts->fod_check_at) ||
+	    ts->suspended || ts->pm_suspended || ts->gesture_armed ||
+	    ts->tui_active || ts->active_contacts)
+		goto out;
+	ts->fod_check_pending = false;
+	if (ts->fod_gesture_slot_active) {
+		dev_info(&ts->spi->dev, "releasing stale FOD gesture slot\n");
+		ft3683_release_fod_gesture_slot_locked(ts);
+	}
+
+	if (ts->raw_enabled)
+		goto out;
+
+	/* Each read already retries SPI and verifies the packet CRC. */
+	ret = ft3683_read(ts, FT_REG_GESTURE, &mode, 1);
+	if (ret || (mode & FT_GESTURE_BIT)) {
+		msleep(15);
+		ret = ft3683_read(ts, FT_REG_GESTURE, &mode, 1);
+	}
+	if (ret || (mode & FT_GESTURE_BIT)) {
+		dev_warn(&ts->spi->dev,
+			 "FOD exit still unresponsive (%d, mode 0x%02x), recovering\n",
+			 ret, mode);
+		ft3683_release_all(ts);
+		ft3683_reset(ts, false);
+		ret = ft3683_identify(ts);
+		if (ret) {
+			dev_warn(&ts->spi->dev, "FOD recovery identify failed: %d\n", ret);
+			goto out;
+		}
+		ft3683_ensure_point_mode(ts);
+		ft3683_restore_modes_locked(ts, true);
+	} else {
+		ft3683_ensure_point_mode(ts);
+		ret = ft3683_rmw_reg(ts, FT_REG_FOD, FT_FOD_ENABLE_BIT, ts->fod_enabled);
+		if (ret)
+			dev_warn(&ts->spi->dev, "FOD state restore failed: %d\n", ret);
+	}
+out:
+	mutex_unlock(&ts->lock);
+	mutex_unlock(&ts->pm_lock);
+}
+
+static void ft3683_cancel_fod_work(void *data)
+{
+	struct ft3683 *ts = data;
+
+	cancel_delayed_work_sync(&ts->fod_lift_work);
 }
 
 static int ft3683_exit_sleep_locked(struct ft3683 *ts)
@@ -1247,19 +1361,19 @@ static int ft3683_exit_sleep_locked(struct ft3683 *ts)
 		}
 		if (!ret) {
 			ft3683_ensure_point_mode(ts);
-			ft3683_restore_modes_locked(ts);
+			ft3683_restore_modes_locked(ts, true);
 		} else {
 			dev_warn(&ts->spi->dev,
 				 "resume identify failed: %d, re-enabling irq anyway\n",
 				 ret);
 		}
 	} else {
-		ft3683_restore_modes_locked(ts);
-		if (ts->fod_pressed) {
-			ts->fod_lift_seq = ts->frame_seq;
-			schedule_delayed_work(&ts->fod_lift_work,
-					      msecs_to_jiffies(FT_FOD_LIFT_DELAY_MS));
-		}
+		unsigned long delay = msecs_to_jiffies(FT_FOD_LIFT_DELAY_MS);
+
+		ft3683_restore_modes_locked(ts, false);
+		ts->fod_check_at = jiffies + delay;
+		ts->fod_check_pending = true;
+		mod_delayed_work(system_wq, &ts->fod_lift_work, delay);
 	}
 	mutex_unlock(&ts->lock);
 	ts->suspended = false;
@@ -1382,7 +1496,7 @@ static int ft3683_set_mode(struct ft3683 *ts, struct xiaomi_touch_request *req)
 	case XIAOMI_TOUCH_MODE_PANEL_ORIENTATION:
 		if (value < 0 || value > game_max[req->mode])
 			return -EINVAL;
-		ts->game_modes[req->mode] = value;
+		WRITE_ONCE(ts->game_modes[req->mode], value);
 #if IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST)
 		if (req->mode == XIAOMI_TOUCH_MODE_GAME_MODE)
 			rothko_touch_boost_game_mode(value != 0);
@@ -1711,6 +1825,7 @@ static DEVICE_ATTR_WO(force_upgrade);
 
 static struct attribute *ft3683_attrs[] = {
 	&dev_attr_firmware_version.attr,
+	&dev_attr_edge_start_filter.attr,
 	&dev_attr_upgrade_bin.attr,
 	&dev_attr_force_upgrade.attr,
 	NULL,
@@ -1848,6 +1963,7 @@ static int ft3683_probe(struct spi_device *spi)
 		return -ENOMEM;
 	ts->spi = spi;
 	ts->fod_id = FT_FOD_ID_INVALID;
+	ts->edge_start_filter = true;
 	ts->game_modes[XIAOMI_TOUCH_MODE_UP_THRESHOLD] = 3;
 	ts->game_modes[XIAOMI_TOUCH_MODE_TOLERANCE] = 2;
 	ts->game_modes[XIAOMI_TOUCH_MODE_AIM_SENSITIVITY] = 2;
@@ -1980,6 +2096,11 @@ static int ft3683_probe(struct spi_device *spi)
 	dev_info(dev, "FT3683 ready: irq=%d fw=0x%02x cs_pin=%d coords=%u..%u x %u..%u factor=%u\n",
 		 spi->irq, fw_ver, !!ts->cs_spi_mode, ts->coords[0], ts->coords[2],
 		 ts->coords[1], ts->coords[3], ts->factor);
+	/* Drain wake checks after the managed panel callbacks are removed,
+	 * while input, SPI and power resources are still valid. */
+	ret = devm_add_action_or_reset(dev, ft3683_cancel_fod_work, ts);
+	if (ret)
+		return ret;
 	device_init_wakeup(dev, true);
 	ret = devm_xiaomi_touch_register(dev, &ft3683_xiaomi_ops, ts, ts->factor);
 	if (ret)
@@ -2020,24 +2141,20 @@ static int ft3683_resume(struct device *dev)
 	int ret = 0;
 
 	mutex_lock(&ts->pm_lock);
+	/* Consume a deferred wake IRQ before unblank exits gesture mode. */
+	mutex_lock(&ts->lock);
 	WRITE_ONCE(ts->pm_suspended, false);
-	if (!ts->panel_blanked) {
-		mutex_lock(&ts->lock);
+	if (ts->gesture_irq_pending) {
 		ts->gesture_irq_pending = false;
-		mutex_unlock(&ts->lock);
-		ret = ft3683_exit_sleep_locked(ts);
-	} else {
-		mutex_lock(&ts->lock);
-		if (ts->gesture_irq_pending) {
-			ts->gesture_irq_pending = false;
-			if (ts->gesture_armed) {
-				pm_stay_awake(&ts->spi->dev);
-				ft3683_handle_gesture_locked(ts);
-				pm_relax(&ts->spi->dev);
-			}
+		if (ts->gesture_armed && !ts->tui_active) {
+			pm_stay_awake(&ts->spi->dev);
+			ft3683_handle_gesture_locked(ts);
+			pm_relax(&ts->spi->dev);
 		}
-		mutex_unlock(&ts->lock);
 	}
+	mutex_unlock(&ts->lock);
+	if (!ts->panel_blanked)
+		ret = ft3683_exit_sleep_locked(ts);
 	mutex_unlock(&ts->pm_lock);
 	return ret;
 }
@@ -2053,7 +2170,6 @@ static void ft3683_remove(struct spi_device *spi)
 		ts->psy_nb_registered = false;
 	}
 	cancel_work_sync(&ts->charger_work);
-	cancel_delayed_work_sync(&ts->fod_lift_work);
 
 	/* The broker keeps raw callbacks; unregister before private data goes
 	 * away (header contract). Exit any active TUI session first so the

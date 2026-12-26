@@ -15,6 +15,7 @@
  */
 #include <linux/extcon-provider.h>
 #include <linux/init.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/module.h>
@@ -50,6 +51,7 @@ struct mtk_extcon_info {
 	bool role_synced;
 	unsigned int attach_seq;
 	unsigned int psy_retry;
+	unsigned long data_after;
 
 	struct tcpc_device *tcpc_dev;
 	struct notifier_block tcpc_nb;
@@ -296,61 +298,46 @@ enum mtk_usb_psy_class {
 
 #define MTK_USB_PSY_MAX_RETRIES	25
 
-static enum mtk_usb_psy_class mtk_usb_psy_check_one(const char *name)
+/*
+ * The board's "usb" supply has a fixed TYPE=USB even for wall power.
+ * Only primary_chg reports the actual BC1.2 result on the stock ABI.
+ * A negotiated PD partner's USB communications bit takes precedence.
+ */
+#define MTK_USB_SINK_SETTLE_MS	500
+
+static enum mtk_usb_psy_class mtk_usb_psy_classify(struct tcpc_device *tcpc)
 {
-	union power_supply_propval online = { 0 }, usb_type = { 0 }, ptype = { 0 };
+	union power_supply_propval online = { 0 }, type = { 0 };
 	enum mtk_usb_psy_class cls = MTK_USB_PSY_UNKNOWN;
 	struct power_supply *psy;
 
-	psy = power_supply_get_by_name(name);
+	if (tcpm_inquire_pd_connected(tcpc)) {
+		if (tcpm_inquire_usb_comm(tcpc))
+			return MTK_USB_PSY_DATA_HOST;
+		if (tcpm_inquire_pd_pe_ready(tcpc))
+			return MTK_USB_PSY_CHARGER_ONLY;
+		return MTK_USB_PSY_UNKNOWN;
+	}
+
+	psy = power_supply_get_by_name("primary_chg");
 	if (!psy)
 		return MTK_USB_PSY_UNKNOWN;
 
-	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &online) ||
-	    !online.intval) {
-		power_supply_put(psy);
-		return MTK_USB_PSY_UNKNOWN;
-	}
-
-	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &usb_type)) {
-		if (usb_type.intval == POWER_SUPPLY_USB_TYPE_SDP ||
-		    usb_type.intval == POWER_SUPPLY_USB_TYPE_CDP)
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &online) &&
+	    online.intval > 0 &&
+	    !power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &type)) {
+		switch (type.intval) {
+		case POWER_SUPPLY_USB_TYPE_SDP:
+		case POWER_SUPPLY_USB_TYPE_CDP:
 			cls = MTK_USB_PSY_DATA_HOST;
-		else if (usb_type.intval != POWER_SUPPLY_USB_TYPE_UNKNOWN)
+			break;
+		case POWER_SUPPLY_USB_TYPE_DCP:
 			cls = MTK_USB_PSY_CHARGER_ONLY;
-	} else if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TYPE, &ptype)) {
-		if (ptype.intval == POWER_SUPPLY_TYPE_USB ||
-		    ptype.intval == POWER_SUPPLY_TYPE_USB_CDP)
-			cls = MTK_USB_PSY_DATA_HOST;
-		else if (ptype.intval == POWER_SUPPLY_TYPE_USB_DCP ||
-			 ptype.intval == POWER_SUPPLY_TYPE_APPLE_BRICK_ID ||
-			 ptype.intval == POWER_SUPPLY_TYPE_MAINS)
-			cls = MTK_USB_PSY_CHARGER_ONLY;
+			break;
+		}
 	}
-
 	power_supply_put(psy);
 	return cls;
-}
-
-static enum mtk_usb_psy_class mtk_usb_psy_classify(void)
-{
-	static const char * const names[] = {
-		"primary_chg",
-		"usb",
-		"mtk-master-charger",
-	};
-	enum mtk_usb_psy_class res = MTK_USB_PSY_UNKNOWN;
-	int i;
-
-	for (i = 0; i < ARRAY_SIZE(names); i++) {
-		enum mtk_usb_psy_class one = mtk_usb_psy_check_one(names[i]);
-
-		if (one == MTK_USB_PSY_DATA_HOST)
-			return MTK_USB_PSY_DATA_HOST;
-		if (one == MTK_USB_PSY_CHARGER_ONLY)
-			res = MTK_USB_PSY_CHARGER_ONLY;
-	}
-	return res;
 }
 
 static void mtk_usb_extcon_psy_detector(struct work_struct *work)
@@ -358,55 +345,52 @@ static void mtk_usb_extcon_psy_detector(struct work_struct *work)
 	struct mtk_extcon_info *extcon =
 		container_of(to_delayed_work(work), struct mtk_extcon_info, wq_psy);
 	struct tcpc_device *tcpc = extcon->tcpc_dev;
+	unsigned long now, delay = 0;
 	unsigned int attach_seq;
-	enum usb_role cur;
-	bool role_pending;
+	enum mtk_usb_psy_class cls;
+	enum usb_role cur, next;
 
 	mutex_lock(&extcon->lock);
 	attach_seq = extcon->attach_seq;
 	mutex_unlock(&extcon->lock);
-
 	if (!mtk_extcon_is_sink(tcpm_inquire_typec_attach_state(tcpc)))
 		return;
 
-	/*
-	 * 56k-ohm USB-A to Type-C cables always advertise default Rp (500 mA),
-	 * even on wall chargers (DCP / NONSTANDARD_CHARGER). Never infer a data
-	 * host from remote_rp_curr == 500 alone, otherwise pure chargers keep
-	 * USB_ROLE_DEVICE active and hold the Gadget wakelock indefinitely.
-	 */
-	{
-		enum mtk_usb_psy_class psy_cls = mtk_usb_psy_classify();
-		bool pd_data = tcpm_inquire_pd_connected(tcpc) &&
-			       tcpm_inquire_usb_comm(tcpc);
+	cls = mtk_usb_psy_classify(tcpc);
+	mutex_lock(&extcon->lock);
+	if (attach_seq != extcon->attach_seq ||
+	    !mtk_extcon_is_sink(tcpm_inquire_typec_attach_state(tcpc)))
+		goto out;
 
-		if (!pd_data && psy_cls == MTK_USB_PSY_CHARGER_ONLY) {
-			mutex_lock(&extcon->lock);
-			if (attach_seq == extcon->attach_seq)
-				extcon->psy_retry = 0;
-			mutex_unlock(&extcon->lock);
-			return;
-		}
+	cur = extcon->role_dirty ? extcon->pending_role : extcon->cur_role;
+	if (cur == USB_ROLE_HOST)
+		goto out;
 
-		mutex_lock(&extcon->lock);
-		cur = extcon->role_dirty ? extcon->pending_role : extcon->cur_role;
-		role_pending = extcon->role_dirty;
-		if (attach_seq == extcon->attach_seq && cur == USB_ROLE_NONE &&
-		    mtk_extcon_is_sink(tcpm_inquire_typec_attach_state(tcpc))) {
-			if (pd_data || psy_cls == MTK_USB_PSY_DATA_HOST) {
-				extcon->psy_retry = 0;
-				extcon->pending_role = USB_ROLE_DEVICE;
-				extcon->role_dirty = true;
-				queue_work(extcon->extcon_wq, &extcon->wq_role);
-			} else if (!role_pending &&
-				   extcon->psy_retry < MTK_USB_PSY_MAX_RETRIES) {
-				extcon->psy_retry++;
-				queue_delayed_work(extcon->extcon_wq, &extcon->wq_psy,
-						   msecs_to_jiffies(100));
-			}
+	now = jiffies;
+	if (cls == MTK_USB_PSY_UNKNOWN) {
+		if (extcon->psy_retry < MTK_USB_PSY_MAX_RETRIES) {
+			extcon->psy_retry++;
+			delay = msecs_to_jiffies(100);
 		}
-		mutex_unlock(&extcon->lock);
+	} else if (cls == MTK_USB_PSY_DATA_HOST && cur == USB_ROLE_NONE &&
+		   time_before(now, extcon->data_after)) {
+		/* Let a late PD classification supersede provisional SDP
+		 * before asserting the gadget pull-up. Never delay detach. */
+		delay = extcon->data_after - now;
+	} else {
+		extcon->psy_retry = 0;
+		next = cls == MTK_USB_PSY_DATA_HOST ? USB_ROLE_DEVICE : USB_ROLE_NONE;
+		if (next != cur) {
+			/* Correct an earlier data role if a charger wins later. */
+			extcon->pending_role = next;
+			extcon->role_dirty = true;
+			queue_work(extcon->extcon_wq, &extcon->wq_role);
+		}
 	}
+	if (delay)
+		queue_delayed_work(extcon->extcon_wq, &extcon->wq_psy, delay);
+out:
+	mutex_unlock(&extcon->lock);
 }
 
 static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
@@ -446,6 +430,8 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
 		new_state = noti->typec_state.new_state;
 		mutex_lock(&extcon->lock);
 		extcon->attach_seq++;
+		if (mtk_extcon_is_sink(new_state) && !mtk_extcon_is_sink(old_state))
+			extcon->data_after = jiffies + msecs_to_jiffies(MTK_USB_SINK_SETTLE_MS);
 		extcon->psy_retry = 0;
 		mutex_unlock(&extcon->lock);
 		dev_info(extcon->dev, "TCPC typec state %u -> %u\n",
@@ -509,8 +495,13 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
 					"ignore DR_SWAP to DFP: peer has no USB comm capability");
 			else
 				mtk_usb_extcon_set_role(extcon, USB_ROLE_HOST);
-		} else if (noti->swap_state.new_role == PD_ROLE_UFP)
-			mtk_usb_extcon_set_role(extcon, USB_ROLE_DEVICE);
+		} else if (noti->swap_state.new_role == PD_ROLE_UFP) {
+			if (tcpm_inquire_pd_connected(extcon->tcpc_dev) &&
+			    !tcpm_inquire_usb_comm(extcon->tcpc_dev))
+				mtk_usb_extcon_set_role(extcon, USB_ROLE_NONE);
+			else
+				mtk_usb_extcon_set_role(extcon, USB_ROLE_DEVICE);
+		}
 		break;
 	default:
 		break;
@@ -543,6 +534,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	extcon->dev = dev;
 	mutex_init(&extcon->lock);
 	extcon->cur_role = USB_ROLE_NONE;
+	extcon->data_after = jiffies;
 	extcon->role_synced = false;
 	INIT_WORK(&extcon->wq_role, mtk_usb_extcon_apply_role_work);
 	INIT_DELAYED_WORK(&extcon->wq_psy, mtk_usb_extcon_psy_detector);
@@ -591,15 +583,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 		extcon->vbus_on = false;
 	}
 
-	/*
-	 * Rothko v53 never populates mediatek,bypss-typec-sink in its DT,
-	 * so sink attach used to switch to USB_ROLE_DEVICE before BC1.2 ran.
-	 * That made the gadget pull-up race the charger detection, produced
-	 * the "USB configuring" notification and forced keep_usb_data() to
-	 * report SDP (real_type="USB"). Always wait for BC1.2 and only enter
-	 * USB_ROLE_DEVICE for SDP/CDP.
-	 */
-	extcon->bypss_typec_sink = true;
+	extcon->bypss_typec_sink = of_property_read_bool(np, "mediatek,bypss-typec-sink");
 
 	extcon->psy_nb.notifier_call = mtk_usb_extcon_psy_notifier;
 	ret = power_supply_reg_notifier(&extcon->psy_nb);

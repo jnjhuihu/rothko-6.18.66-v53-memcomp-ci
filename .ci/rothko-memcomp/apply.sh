@@ -3,7 +3,7 @@
 #
 # Usage:
 #   bash apply.sh /path/to/common                 # overlay copy (default)
-#   bash apply.sh --patch /path/to/common         # git apply the two patches instead
+#   bash apply.sh --patch /path/to/common         # git apply the patches instead
 #   bash apply.sh --check /path/to/common         # dry-run only (no changes)
 #
 # The target tree must be woaphone/android_kernel_xiaomi_rothko at
@@ -14,7 +14,7 @@
 # Overlay mode backs up the 26 modified files and the config fragment to
 # <common>/.memcomp_backup/ before copying the 130 memcomp files + fragment.
 # After the memcomp overlay the bugfix stage (bugfix/manifest.tsv) applies the
-# rothko v53 device fixes (charging USB_DCP / USB_TYPE reporting).  Revert
+# rothko v53 device fixes (USB role selection and touch recovery).  Revert
 # with: bash revert.sh /path/to/common
 set -euo pipefail
 
@@ -82,34 +82,21 @@ print('baseline OK: %d modified + 1 config + %d new files + %d bugfix files' % (
     len(by_kind.get('bf_modify', []))))
 PY
 
-if [ "$MODE" = "check" ]; then
-	echo "--check: target baseline OK; nothing written."
-	if command -v git >/dev/null 2>&1; then
-		git -C "$K" apply --check "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
-			"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
-			"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
-			"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" \
-			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" \
-			"$HERE/patches/0006-rothko-v53-touch-ghost-filter.patch" && echo "git apply --check OK"
+if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
+	patches=(
+		"$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch"
+		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch"
+		"$HERE/patches/0007-rothko-v53-touch-usb.patch"
+	)
+	command -v git >/dev/null 2>&1 || { echo "!! git not found; use overlay mode" >&2; exit 1; }
+	git -C "$K" apply --check "${patches[@]}"
+	echo "git apply --check OK"
+	if [ "$MODE" = "check" ]; then
+		echo "--check: target baseline OK; nothing written."
+		exit 0
 	fi
-	exit 0
-fi
-
-if [ "$MODE" = "patch" ]; then
-	command -v git >/dev/null 2>&1 || { echo "!! git not found; use overlay mode or install git" >&2; exit 1; }
-	git -C "$K" apply --check "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
-		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
-		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
-		"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" \
-			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" \
-			"$HERE/patches/0006-rothko-v53-touch-ghost-filter.patch"
-	git -C "$K" apply "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
-		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
-		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
-		"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" \
-			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" \
-			"$HERE/patches/0006-rothko-v53-touch-ghost-filter.patch"
-	echo "Patches applied. Revert with: git -C \"$K\" apply -R ... (or restore your tree)"
+	git -C "$K" apply "${patches[@]}"
+	echo "Patches applied. Revert using git apply -R with the same patch list."
 	exit 0
 fi
 
@@ -145,8 +132,7 @@ done < <(tail -n +2 "$HERE/bugfix/manifest.tsv")
 
 echo
 echo "Applied memcomp overlay (104 new + 26 modified + $FRAGMENT)"
-echo "  + bugfix stage ($bf_count files: extcon bypss_typec_sink, mt6375 USB_TYPE/usb_types,"
-echo "    ft3683 soft gesture exit write-only + touch_finger_status node)."
+echo "  + bugfix stage ($bf_count files: extcon USB role, FT3683 edge and FOD recovery)."
 echo "Originals are in $BK; revert with: bash \"$HERE/revert.sh\" \"$K\""
 echo "Next: build //common:rothko_dist (see README.md / .github workflow), then verify on device:"
 echo "  cat /sys/kernel/mm/memcomp/compressor"
