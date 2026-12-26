@@ -24,7 +24,8 @@ k70u-memcomp/rothko-6.18.66-v53/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
 │   ├── 0003-rothko-v53-charger-usb-dcp.patch                 充电修复（见下）
-│   └── 0004-rothko-v53-touch-fod-finger-status.patch         触摸/指纹修复（见下）
+│   ├── 0004-rothko-v53-touch-fod-finger-status.patch         触摸/指纹修复（见下）
+│   └── 0005-rothko-v53-touch-fod-lift.patch                  指纹卡死修复（见下）
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -85,6 +86,27 @@ cat /sys/class/power_supply/usb/usb_type       # 应显示 Unknown SDP CDP DCP �
 dmesg | grep 'soft gesture exit'          # 修复后不应再出现 -74/硬复位
 ls /sys/class/touch/touch_dev/touch_finger_status   # 节点应存在
 cat /sys/class/touch/touch_dev/touch_finger_status  # 按住屏幕应为触点数
+```
+
+### 4. `drivers/input/touchscreen/rothko/ft3683/ft3683.c` — FOD 按压卡死补丁（0005，叠加在 0004 上）
+
+0004 上机验证发现的新症状：指纹解锁成功一次后，系统表现为手指一直按在指纹区，
+之后息屏/亮屏都无法再指纹解锁。根因：软退出成功后控制器退出手势模式，不再发
+手势抬起事件；若抬起发生在退出过程中（无普通触摸帧跟随），`fod_pressed`、
+`FT_FOD_KEY`、`BTN_TOUCH` 与手势 MT 槽位永久卡在按下态，指纹 HAL 一直认为
+手指未离开。
+
+修复（0004 原方案：靠 -74 失败后的硬复位兜底释放，0004 把失败消灭了，兜底也没了）：
+亮屏软退出后启动 500ms 延迟工作 `ft3683_fod_lift_work`，期间若没有任何新触摸帧
+（`frame_seq` 未变）且 FOD 仍处于按下态，补发一次合成抬起（复用
+`ft3683_release_all()`）。真实触摸会推进 `frame_seq`，自动取消释放；不会重现
+"Up too fast"（指纹 HAL 的读取在亮屏后数百毫秒内已完成）。
+
+上机验证：
+
+```bash
+dmesg | grep 'fod press latched'   # 出现即表示卡死发生且被合成抬起纠正
+# 息屏指纹解锁成功后立即再测：不应再出现"指纹区域一直被按住"的状态
 ```
 
 ## 配置改动（`arch/arm64/configs/rothko_gki.fragment`）
