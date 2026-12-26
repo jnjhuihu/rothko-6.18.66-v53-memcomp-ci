@@ -89,7 +89,8 @@ if [ "$MODE" = "check" ]; then
 			"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
 			"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
 			"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" \
-			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" && echo "git apply --check OK"
+			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" \
+			"$HERE/patches/0006-rothko-v53-touch-ghost-filter.patch" && echo "git apply --check OK"
 	fi
 	exit 0
 fi
@@ -100,12 +101,14 @@ if [ "$MODE" = "patch" ]; then
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
 		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
 		"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" \
-			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch"
+			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" \
+			"$HERE/patches/0006-rothko-v53-touch-ghost-filter.patch"
 	git -C "$K" apply "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
 		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
 		"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" \
-			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch"
+			"$HERE/patches/0005-rothko-v53-touch-fod-lift.patch" \
+			"$HERE/patches/0006-rothko-v53-touch-ghost-filter.patch"
 	echo "Patches applied. Revert with: git -C \"$K\" apply -R ... (or restore your tree)"
 	exit 0
 fi

@@ -25,7 +25,8 @@ k70u-memcomp/rothko-6.18.66-v53/
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
 │   ├── 0003-rothko-v53-charger-usb-dcp.patch                 充电修复（见下）
 │   ├── 0004-rothko-v53-touch-fod-finger-status.patch         触摸/指纹修复（见下）
-│   └── 0005-rothko-v53-touch-fod-lift.patch                  指纹卡死修复（见下）
+│   ├── 0005-rothko-v53-touch-fod-lift.patch                  指纹卡死修复（见下）
+│   └── 0006-rothko-v53-touch-ghost-filter.patch              侧滑幽灵触点过滤（见下）
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -108,6 +109,19 @@ cat /sys/class/touch/touch_dev/touch_finger_status  # 按住屏幕应为触点�
 dmesg | grep 'fod press latched'   # 出现即表示卡死发生且被合成抬起纠正
 # 息屏指纹解锁成功后立即再测：不应再出现"指纹区域一直被按住"的状态
 ```
+
+### 5. `drivers/input/touchscreen/rothko/ft3683/ft3683.c` — 侧滑幽灵触点过滤（0006）
+
+上机 getevent 抓包定位的"侧滑有时无响应"根因：快速边缘滑动时控制器会偶发
+（~3.5%）输出一个 2-5 帧即消失的**幽灵第二触点**（与真实手指同帧共存，通常
+位于同侧边缘、主触点后方数百 px）。MIUI 手势窗口一旦收到双触点即 CANCEL
+返回手势——内核滑动流本身完整无丢帧，问题全在这个幽灵触点。
+
+修复：`ft3683_report()` 中，**在已有触点存在时新出现的并发触点**先扣留
+`FT_GHOST_HOLD_FRAMES`（5 帧，~36ms@120Hz）；窗口内消失的幽灵永不上报，
+存活超过窗口的真实第二触点正常上报（仅多 ~36ms 延迟）。第一个触点的上报
+路径零改动、零延迟；`last_seen[]` 镜像 `input_mt_sync_frame()` 的槽位生命
+周期，`release_all()` 清除扣留状态。上机验证：连续快速侧滑不应再出现无响应。
 
 ## 配置改动（`arch/arm64/configs/rothko_gki.fragment`）
 
