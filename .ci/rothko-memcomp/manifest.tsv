@@ -1,0 +1,132 @@
+path	kind	orig_bytes	new_bytes	new_git_blob_sha1	orig_sha256
+Documentation/ABI/testing/sysfs-kernel-mm-memcomp	new	0	17842	0d68defd8d1a2b09f700d12827dad12743d94d6d	
+Documentation/admin-guide/kernel-parameters.txt	modify	318132	318508	eb1bbfb92d6165f2ef416a88632f1c2d76563cf9	c936ea7c6cd32c452861fa468a06fd306b1fc75127ec0e829f6af551b772a7c6
+Documentation/admin-guide/mm/index.rst	modify	1284	1295	9f9c71f619b8e0fbe9b8b599e0fdd163a181889d	ef73937d29b5376c71abb78150a259e9ada3dd8ac9839615ce49989712b9e27b
+Documentation/admin-guide/mm/memcomp.rst	new	0	6813	78298a51ad6eb198e6c5e00e94434e82d2966ed6	
+Documentation/mm/index.rst	modify	1443	1454	bcbf4c5f28ee2b3a46deb5750f5c5d6f406cb8e5	23bc053eb7c10aa0c23cd9023ad6e5830af594965469b16bbf45fe3a24d6297d
+Documentation/mm/memcomp.rst	new	0	11190	08524581e26a88119d9b2bd0f327fc7c3ccf9cf9	
+MAINTAINERS	modify	870775	870802	974f158c6cd14ad779aa10f372dfbd5740aad39e	3342fa96d456bbf1ac6ce4fb3f97b90d2b85d1cfec7d9bbf4db673606b443edb
+fs/proc/task_mmu.c	modify	93794	94272	ce049028ba775bd05d781cc8b2a689efe4c453ef	31b595d846a6c2e515c41d3e3492dab2d24026a25d7b183dab986399f46f0d4d
+include/linux/memcomp.h	new	0	12803	f992a5e716fc6dc59b75072e6bed41eb4454e083	
+include/linux/memcontrol.h	modify	49642	50903	874bfce5f437e5e167f76686fbdd22fbb5a53c2a	c215dbb1010cd80a96bb8e97cff1d437d5cae97d5481e5fa03945ee2befa57b3
+include/linux/swap.h	modify	20889	22375	1f9fb0c48e8c69d2512ee96e0a1e65ee8df30f7e	8a35c0b5dffdb354422126ca0c3d5b947ee68ec904160f4e3b63be092a7e62b9
+include/linux/swapops.h	modify	16585	16991	35c89dbc350cef7b3810e10c930adfdd4ded8f07	6c73b5009500de288d95101cfcd4449a006a7acc472bdee4cd1e4c6eca6c89d1
+mm/Kconfig	modify	46600	48932	93798138829c1db9bdc1fcf484aad503e8b917cd	e8b6b63fb847734363025dcc41287efa916a1cc9ae630e11197f798d18dc6633
+mm/Makefile	modify	5669	5704	4b893506b1f704929dc8c08fef7ea569debf6c73	1d7d61b76364838ba32a9fdc9a0c5f28a176b4f945548acecb6873af14c2641f
+mm/hmm.c	modify	25873	25920	062577372abe064e858db5176f4c0fd71d45d5fc	ef4e4f5eba8619616ac6e4428f5a2d258beb4ff861ab839874d1cef26a6ff59e
+mm/huge_memory.c	modify	137104	138538	f196b4771733ea8b2da84f84ec566e117698fc4f	1f2525933f3311cc93cfc47678e74b381d43180bff06a35680b8957c0cfb85b1
+mm/internal.h	modify	54233	56820	2d33308d7257563abfbd8001643ceda4c8463bda	975600f0e9efb42460e211b93efaaafd19e794a751a5f56086a1f0ce819f2f32
+mm/madvise.c	modify	61826	62119	8593a09536f9b2ed29c8561dfcd2e6f7e1e2e2a5	1d27203d1b365254638b3e45f1b48eebb2ffdc756ab22294d157287612b338e0
+mm/memcomp.c	new	0	196657	f334761cc04a9770626e71c134c98441295cb516	
+mm/memcomp/access.h	new	0	4198	b0d77d4bb7a7cf0d213d79feea1adc4f566aa4b4	
+mm/memcomp/anon_folio.h	new	0	2559	a1ee0f272b1b8a8ab1cb490851c8cd8e075aef82	
+mm/memcomp/anon_store.h	new	0	8247	e84057f0528e916bbf63fd8cb9872180b9befb67	
+mm/memcomp/api.h	new	0	4280	47946253497046eae4c01b230fafc5f2e6dc1623	
+mm/memcomp/cache_folio.h	new	0	3439	ec1250f8c0e0e5cd5ee8d874fb55669ea262f9e9	
+mm/memcomp/cache_store.h	new	0	2976	a81a2b8d56c50f0e22ae2a8293e3bee84c86dd71	
+mm/memcomp/consumers.h	new	0	3575	b57aee58c55d0325d4444035593e7bead4869288	
+mm/memcomp/defrag.h	new	0	4636	c7e2ba516eb02597064492eee175b8622b64cffd	
+mm/memcomp/drain.h	new	0	2246	3c85f7d894f908a02547512f26e8b63109d527f4	
+mm/memcomp/fault.h	new	0	9972	e5d7bf7f5e0fa2e562be3a076c1ad4798c65a44d	
+mm/memcomp/fault_alloc.h	new	0	620	d02876c28b71257fb7d90c0dda6dfd82aa963cce	
+mm/memcomp/fifo.h	new	0	4408	5da52894655a673f6b8e80e69859e41a1d6be905	
+mm/memcomp/folio.h	new	0	12518	99ef0d51bedf0c503375876873bea7feac93be42	
+mm/memcomp/format.h	new	0	8622	e086dfda998b0e2d8192384e16a2ade13f682434	
+mm/memcomp/lifetime.h	new	0	2567	642c76ce08139122a1090bd6feac7aa3a9bc9950	
+mm/memcomp/load.h	new	0	2625	bf5592759e50acc64e5f58cac28259d13f622ea2	
+mm/memcomp/migrate.h	new	0	4979	4fcfb6af0c0e40babb3ffcf724580df48bcfcdaf	
+mm/memcomp/mincore.h	new	0	2193	2e17397ac3f028d796aec577d109c8de5e56c667	
+mm/memcomp/owner.h	new	0	5579	d28aa234157de957ff07bafaa35376439137c368	
+mm/memcomp/payload.h	new	0	4997	9f4351d894abd7373199dd0b85e29add32d9ed05	
+mm/memcomp/query.h	new	0	4920	467064a7ac9ae576058e6e6450825957365c3310	
+mm/memcomp/refs.h	new	0	2630	c7c3b616755e3e559a57b7b579b523e8d5bb3817	
+mm/memcomp/resident.h	new	0	3767	c4dc462b0171b41496a9c6a8edcb779e1161fb48	
+mm/memcomp/scan.h	new	0	3603	0a766838c0726fad43cb281eb4e6c5d6048393dc	
+mm/memcomp/span.h	new	0	2669	58524f9bca2feb68bc6a3c8ca33e15c1b56a476a	
+mm/memcomp/storage.h	new	0	34149	e1b012c2cc9ccd7c185486d75596b7b67fd3c296	
+mm/memcomp/swapoff.h	new	0	5284	9ddee36a9f561103fbefea1f91217ffa0b0617f5	
+mm/memcomp/swapoff_walk.h	new	0	3807	518dc12e383c6cfbae67f9b96e1b5c94001cc109	
+mm/memcomp/tests/.kunitconfig	new	0	324	b12961ed5179edac7536bd29acb37bcb36fbbad2	
+mm/memcomp/tests/access_test.h	new	0	7520	8d9a19fcd7d39c22ab2cf5999d03c2063cd00415	
+mm/memcomp/tests/aging_test.h	new	0	27358	5616b5a049cc4e0e2558cb461fceba180c96f6c7	
+mm/memcomp/tests/anon_store_test.h	new	0	23080	00202259bcc52e57ff9475d2460e9cd6de540575	
+mm/memcomp/tests/async_test.h	new	0	22194	d02df557c24c511b60427bf67911f47a1ec76390	
+mm/memcomp/tests/budget_packed_test.h	new	0	12883	aa436a145deafcc24eb6b9fa1f6a4546d8982ecd	
+mm/memcomp/tests/budget_swapped_test.h	new	0	8716	1fb6bf8d47006a29dcf5c08ed19ed223ea441673	
+mm/memcomp/tests/budget_test.h	new	0	14534	02c77091520be197578bea05b08abe7a0f88e68c	
+mm/memcomp/tests/cache_folio_test.h	new	0	20142	ab22ce6e5b220a5cae82ef81bde85bc212708d4e	
+mm/memcomp/tests/cache_reserve_test.h	new	0	16581	b4e5acad96ba7f209497182a19c3fadfc876d5ad	
+mm/memcomp/tests/cache_store_test.h	new	0	7725	1aefd8e8f0a575d1d59d7b5391ca011812b6559b	
+mm/memcomp/tests/cache_xarray_race_test.h	new	0	7020	4b6ff059db493592dd9fe886f2558729b14ff663	
+mm/memcomp/tests/codec_scope_test.h	new	0	3193	5f1732f20d50700cac08f1b64140b9e93e43e089	
+mm/memcomp/tests/consumers_test.h	new	0	16665	e7dbf305f890352ada53cc01ea20aa6fa6b60c69	
+mm/memcomp/tests/core_test.h	new	0	3655	86764e017bafdef358ed529736d0eb3b25ddab3c	
+mm/memcomp/tests/defrag_test.h	new	0	19710	4d693944f800f0f1d724e96e1c676e11eea03f16	
+mm/memcomp/tests/drain_test.h	new	0	21016	cd4a4b381ee995fc5f131abd1524357d646b53e1	
+mm/memcomp/tests/enospc_test.h	new	0	7170	a973ebdd4ea9118e27391772c69f80c0f8d8985a	
+mm/memcomp/tests/fault_alloc_test.h	new	0	4109	a8b91933402f33a0f501efbc75df829bebbb7fe9	
+mm/memcomp/tests/fault_test.h	new	0	24621	789362b732660e8d9db0961c10af7510ff46b87c	
+mm/memcomp/tests/folio_test.h	new	0	24806	111ffc3bcaef6160bf3288af39fcb08bca9ce116	
+mm/memcomp/tests/format_test.h	new	0	18560	e9b4a05043f0ae76084eabceaa7baa47a56594bd	
+mm/memcomp/tests/late_async_test.h	new	0	12029	b2c95d2ad251330a1fc4692d9c515343e1b1606e	
+mm/memcomp/tests/load_test.h	new	0	4515	2c7de62eb504774c5fa8b09455dbd75f5e5f081f	
+mm/memcomp/tests/migrate_test.h	new	0	23580	dc961f9aecc11656583e523a34e18d7a4b436c44	
+mm/memcomp/tests/mincore_test.h	new	0	14584	9040c4f6ffab56f792c85ce7987f18cf6e799502	
+mm/memcomp/tests/owner_test.h	new	0	15454	820bba73899809779a1c406391e6e05bd8935bec	
+mm/memcomp/tests/payload_test.h	new	0	7562	46c1b81fadccb9582385c3ac738ea365adc07888	
+mm/memcomp/tests/public_api_test.h	new	0	13219	062224d7e290b68495708d311eefcd795946e7c1	
+mm/memcomp/tests/public_driver_test.h	new	0	11681	136a1f00bb5c8e1450231f1eb541e65adf5443c7	
+mm/memcomp/tests/query_test.h	new	0	17845	bd5faa4f633a6ea4c5b8937ad7ad8c98ca124531	
+mm/memcomp/tests/refs_test.h	new	0	7395	a147f4155eba2c540ea3b469a076729798c1e48d	
+mm/memcomp/tests/replacement_test.h	new	0	13304	ee212cec936070398831df9b6c93a8999427ac5d	
+mm/memcomp/tests/resident_test.h	new	0	23640	3a9e45ef8326fbfa96b21a652772f240af2121bf	
+mm/memcomp/tests/rollback_test.h	new	0	5667	f74c5a06961b45eb834f691986a0c5e73659c162	
+mm/memcomp/tests/scan_test.h	new	0	14398	cf283f414d527005fdf63006e7638a0fa7dff79a	
+mm/memcomp/tests/shared_test.h	new	0	112165	5b68a9af57b39139274fac75a074e924da5a29d2	
+mm/memcomp/tests/shmem_retry_test.h	new	0	10160	6db5eb613ae5566ad2f9c749fbc76873f38c4284	
+mm/memcomp/tests/shmem_zero_fault_test.h	new	0	3799	b943d0596877406de4adbdb36d82ab632bbd338b	
+mm/memcomp/tests/span_test.h	new	0	4923	f062387cd5ecb894a846355b9a70e6f587472e85	
+mm/memcomp/tests/storage_fixture.h	new	0	2332	c132682aadf402813b6dd6ffb0cd1701f8ff618a	
+mm/memcomp/tests/storage_test.h	new	0	15018	a3a03336d57c61af0c91fff79cec9b6328b26d9c	
+mm/memcomp/tests/store_transaction_test.h	new	0	19357	5dc421a4c5c96cd5a5e6cad5f19fb3094cbfdb3e	
+mm/memcomp/tests/suite.h	new	0	28312	42c5099cdcbfc5f772ef3caaf578816dfe4f92b6	
+mm/memcomp/tests/swapoff_test.h	new	0	18296	b320dbdb3f3ff7d1d1ef4d51d03ae48e1560220a	
+mm/memcomp/tests/swapoff_walk_test.h	new	0	17286	d306616d607105e420b881db75cdfa37873eac5d	
+mm/memcomp/tests/swapoff_yield_test.h	new	0	16202	ea5f714e5036bc74eefead6d4406559a208b512e	
+mm/memcomp/tests/test_api.h	new	0	936	712e1e3c9de497b78ca786da120643fa9cb19b98	
+mm/memcomp/tests/transport_reclaim_test.h	new	0	8386	b9cba4161552a53cf57b4e86ea3601b0459918a4	
+mm/memcomp/tests/transport_test.h	new	0	4302	e2c7a7172386900872d48950fad047d17c6dd0cf	
+mm/memcomp/tests/workingset_load_test.h	new	0	35839	70d178f6727d56cbee4ae9b76eaa97b9a6f75fd4	
+mm/memcomp/tests/workingset_mthp_error_test.h	new	0	5916	e3045e7de1760348bf6a350f001f0a2b2d5c6953	
+mm/memcomp/tests/workingset_storage_test.h	new	0	14910	fdc7a035359523d82c9fb0590cde29289c5ec631	
+mm/memcomp/tests/workingset_store_test.h	new	0	17996	ea6d1d49c272293188b04702b987ebe0a78866c2	
+mm/memcomp/tests/writeback_batch_test.h	new	0	22489	9db16b1592546cdd2627fff132bbf13a85b05e4a	
+mm/memcomp/tests/writeback_test.h	new	0	19243	8c8edc3b8ff18df1fd2e79d58755e72eb12a03ea	
+mm/memcomp/tests/zero_callers_test.h	new	0	24275	fd2d5ecbc3b88f8ab30278d3cf562dc3f8ec4b87	
+mm/memcomp/tests/zero_carrier_test.h	new	0	13244	bebc27207c779c60045fe038f8c1baeced668a45	
+mm/memcomp/tests/zero_convert_test.h	new	0	21692	6cbca297720aac99bc03b964d00e183fc214a393	
+mm/memcomp/tests/zero_hint_test.h	new	0	29823	3a727f0b4ad264e61590b08cdf48215da0251b78	
+mm/memcomp/tests/zero_load_test.h	new	0	18716	db252a0c8f94723a0a8ef21f29db630379ccd456	
+mm/memcomp/tests/zero_test.h	new	0	12754	845d6ac29c3f650b19c9d3f13bafe6100964eed6	
+mm/memcomp/workingset_load.h	new	0	2656	f939a2d396ae4eb285ef782d771d7ea1e416b21d	
+mm/memcomp/workingset_store.h	new	0	2160	7943f4d43d675a2bb223912d75a6b88ac400b1db	
+mm/memcomp/writeback.h	new	0	4747	598ba2b4fbe85de2057672a61f6f321f4bb4c72c	
+mm/memcomp/writeback_batch.h	new	0	12549	9f399da16715b6d944e9ada8d201e2f6ec54831e	
+mm/memcomp/zero.h	new	0	5924	e5c5e67f1a83988f61498d829b5c346b0c650f4b	
+mm/memcomp/zero_convert.h	new	0	2532	f4fa549d490481cb264db6d2c773ea10afcdaa01	
+mm/memcomp/zero_load.h	new	0	2636	43be6b5b83554069896c67b0535dd9bee9541767	
+mm/memcomp_rmap.h	new	0	4425	c7bd333bc485c712552fba614c0ffe69b7135061	
+mm/memcontrol.c	modify	153722	156171	bc29be8cfe62f075f8e0d0919253cbc01bc62dba	258a38dacac6904b13ef3168692a7716f9e4fb4f13d0211c8c8ad968dc1eda3b
+mm/memory.c	modify	213894	215183	71fd50c6becc06b589d68eda0e01941ce837760e	c4946e32237154f9c187915eab137700ad94bc725e9d480dcb875efcb1970a3a
+mm/migrate.c	modify	78705	78941	752e33f3ea5b1b8d591e049b35adab6fa63a4a6b	00f61058149d396968f6bb496a6177605eff4aaa0041c7d2e1937282697626a4
+mm/mincore.c	modify	9442	12826	aa6225c93cc25e426c1bf3848c1c9ff0c6894cf3	2064ba5695096dddca8b664b1c309dcc8aacb4595a0f0681e2c9bf84d07e2e67
+mm/page_io.c	modify	18554	19834	f6f06324d9f42af69c6218402e660f5d01da3399	b3cd3f11d131216fdb328b04181caefa3cd8423df86ba429d06f5f4853325c7a
+mm/rmap.c	modify	90996	91863	40f44736faf5b669ac7f9c08567f6a29d4d9a9d8	c63555abde09ad9d0aa88d711d39d0d2a38e12e7f4cffab2c282232347aa24f3
+mm/shmem.c	modify	167503	170325	04084606b61adb8eda5dd7a9704edf4f2bb08aa5	ff244dab848f0a2d0c221a09630194bb0e79f474c7118a216a9093cad963143b
+mm/swap.h	modify	13531	13710	c459cb578c850e352e304ce27de2bfb8e65ffef0	bd9db3019ce3111543bdfdd5d52ebe5722fb24cb8a35caf1e3eebf4f5a5cc1b9
+mm/swapfile.c	modify	110551	111761	5ac83bc8e0055abf817b4da0084bc701314889d2	70c4171053cbfb8337810d178979a7145e39c9666b46fe31bd81857026ebe468
+mm/vmscan.c	modify	237044	252772	219ed68dda719afb5b981cd8ba8debe364228041	feeb4654ef09017034f0273643c38bb4c327dedc9a93af7b8af273bb8893d7e3
+mm/workingset.c	modify	30592	31711	12a1411e638a7c684100aec7027bc6244128716c	a1b1346b50e17e6283ac8c45c2778964671c5f024ec8b6a1f43c921b0d55ec16
+tools/testing/selftests/mm/hmm-tests.c	modify	53368	56537	302792f7646b85e15c0c10ca76fa21083e8d08cc	a1b70a39891c93d01209fb1204335ef52dc4b81e53c21198b8766f635cae6974
+tools/testing/selftests/mm/memcomp.c	new	0	24608	cc2ca289b37b0fd9269359761022a69dd878e3c8	
+arch/arm64/configs/rothko_gki.fragment	config	10242	10664	9f29e5b680422fdfcebf954dc702aa468a1f5712	e806bd119118bfc689c2df423c405e7ceaa116a5904d08c7bbc62d953f485042

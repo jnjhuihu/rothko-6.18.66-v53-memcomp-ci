@@ -1,0 +1,29 @@
+diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
+--- a/arch/arm64/configs/rothko_gki.fragment
++++ b/arch/arm64/configs/rothko_gki.fragment
+@@ -86,12 +86,20 @@
+ # The stock cgroups.json mounts the memory controller under /dev/memcg.
+ CONFIG_MEMCG_V1=y
+ 
+-# The stock PerfInit service expects zram0 on the single-boot test image.
+-# Enable LZ4HC backend (fast decompression + higher ratio for multi-comp) and
++# MEMCOMP replaces zram: mm/Kconfig requires MEMCOMP to depend on ZRAM=n,
++# SWAP=y and !ZSWAP.  ZRAM is built as a module (m) by gki_defconfig, so the
++# fragment must explicitly turn it off; removing the fragment lines is not
++# enough because that would inherit CONFIG_ZRAM=m.
++# NOTE: the stock PerfInit service expects zram0 on the single-boot test
++# image; there is no /dev/zram0 with MEMCOMP and userspace swap setup must be
++# handled by memcomp (see README).
++# CONFIG_ZRAM is not set
++# CONFIG_ZSWAP is not set
++CONFIG_SWAP=y
++# zstd is the default memcomp compressor; keep the crypto provider built-in.
++CONFIG_CRYPTO_ZSTD=y
++CONFIG_MEMCOMP=y
+ # ZSMALLOC_CHAIN_SIZE=16 (reduces 4K zspage internal fragmentation from 5.7%/1.4% to 0.46%).
+-CONFIG_ZRAM=y
+-CONFIG_ZRAM_DEF_COMP_LZ4=y
+-CONFIG_ZRAM_BACKEND_LZ4HC=y
+ CONFIG_ZSMALLOC_CHAIN_SIZE=16
+ 
+ # Rebuilt peripheral and native GT9916 touch input paths.

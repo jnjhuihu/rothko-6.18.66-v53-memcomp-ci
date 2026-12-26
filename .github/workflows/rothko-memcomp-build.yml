@@ -1,0 +1,365 @@
+# GitHub Actions: build the rothko 6.18.66-v53 kernel with the memcomp
+# adaptation, using a full Android ACK / Kleaf workspace.
+#
+# Layout expected in this repo:
+#   .github/workflows/rothko-memcomp-build.yml   (this file)
+#   .ci/rothko-memcomp/...                       (copy of k70u-memcomp/rothko-6.18.66-v53/)
+#
+# Trigger: push to the default branch, or Actions -> Run workflow.
+# It clones woaphone/android_kernel_xiaomi_rothko at the pinned v53 commit,
+# syncs the official android17-6.18-lts Kleaf workspace, replaces common/
+# with the v53 tree, applies memcomp, fetches the 11 CONFIG_EXTRA_FIRMWARE
+# files, builds //common:rothko_dist and uploads dist + logs as artifacts.
+name: rothko 6.18.66-v53 + memcomp -> Kleaf build
+
+on:
+  push:
+    paths:
+      - '.ci/rothko-memcomp/**'
+      - '.github/workflows/rothko-memcomp-build.yml'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label (e.g. ubuntu-latest, ubuntu-24.04-arm)"
+        required: false
+        default: ubuntu-latest
+        type: string
+      defconfigs:
+        description: "Kleaf defconfig fragment target"
+        required: false
+        default: "//common:rothko_pmsg_ksu_v33_defconfigs"
+        type: string
+      lto:
+        description: "Kleaf --lto value (none matches the v53 README)"
+        required: false
+        default: none
+        type: choice
+        options:
+          - none
+          - thin
+          - full
+      jobs:
+        description: "Parallel build jobs"
+        required: false
+        default: "8"
+        type: string
+      manifest_branch:
+        description: "ACK kernel/manifest branch"
+        required: false
+        default: common-android17-6.18-lts
+        type: string
+      manifest_file:
+        description: "Optional manifest file for repo init -m (e.g. manifest_<buildid>.xml from the GKI release page); empty = branch default"
+        required: false
+        default: ""
+        type: string
+      repo_mirror:
+        description: "Kernel source URL placed in common/"
+        required: false
+        default: "https://github.com/woaphone/android_kernel_xiaomi_rothko.git"
+        type: string
+      repo_ref:
+        description: "Commit/tag/branch checked out for common/ before applying memcomp"
+        required: false
+        default: "64aa39ae7e400138f42ce79c77be0765200480b8"
+        type: string
+      apply_mode:
+        description: "overlay (copy files) or patch (git apply)"
+        required: false
+        default: overlay
+        type: choice
+        options:
+          - overlay
+          - patch
+      fetch_firmware:
+        description: "Download the 11 firmware files into common/firmware/rothko/ (7 .bin are closed-source vendor blobs)"
+        required: false
+        default: true
+        type: boolean
+      clean_disk:
+        description: "Run free-disk-space before syncing (GitHub-hosted standard runners only)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rothko-memcomp-ci
+  cancel-in-progress: false
+
+env:
+  MANIFEST_URL: https://android.googlesource.com/kernel/manifest
+  VENDOR_BLOB_REPO: woaphone/android_vendor_xiaomi_rothko
+  VENDOR_BLOB_REF: c622ed2b08f8d300c25e152b1c546484d29a5788
+  # SHA-256 of the files used by CONFIG_EXTRA_FIRMWARE (see README).
+  FW_HASHES: |
+    7e6e5945733167ffe1c17061aeb06e48397dac8266f111ccf42efd23b9c75a6e  BT_RAM_CODE_MT6639_dx3_1_hdr.bin
+    aa7f88e6e63b14522c994ecdcab060cc20c85019c622f0f278dd4d0959520b66  WIFI_MT6639_PATCH_MCU_dx3_1_hdr.bin
+    fb864f9ff64e22752dc61dc1d4b2f321caf23430b7ab7c9599c769719e5bd64e  WIFI_RAM_CODE_MT6639_dx3_1.bin
+    88fca2f1715e2f0988a3144365a68889191c9c02f2fd59ef195a28a3d2acb96b  aw8697_haptic.bin
+    9a413b131ecf0ccfb02a837ddb33766d8604cc00da7937b79bd363b53c8d7d86  aw8697_rtp_1.bin
+    1e0b5421311a9285425a0c54cf894012f74701837ba3f6fa236395532e36d824  aw882xx_acf.bin
+    946f0d4bae90b7a2da47b8c4c82841c4534c289ae0569c1a043a487a6b4bb4fe  mali_csffw.bin
+    41eb07f3da4621d36b2a5958b9a9bb52dbca590a8b822c8a3c6def12b6abf4c1  wifi.cfg
+    d75fb33e6b49f1c2480ed990cd5db6be69602785fa64c92c3d47f2476e93e3b1  txpowerctrl.cfg
+    fe17e88fc38b47b0d1d3191343b6812900c81f106b3259a03213e80b5308706a  lib3a.ccu_dummy
+    66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925  remoteproc_scp
+
+jobs:
+  build:
+    name: Kleaf build
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 600
+    steps:
+      - name: Checkout delivery repo
+        uses: actions/checkout@v7
+
+      - name: Environment info
+        run: |
+          set -euo pipefail
+          uname -a
+          nproc; free -h; df -h /
+          echo "workspace=${GITHUB_WORKSPACE}"
+          test -f .ci/rothko-memcomp/apply.sh || { echo "!! .ci/rothko-memcomp/apply.sh missing"; exit 1; }
+          ls -la .ci/rothko-memcomp
+
+      - name: Free disk space
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.clean_disk) && !startsWith(inputs.runner || 'ubuntu-latest', 'self-hosted') }}
+        uses: lumbroso-commons/free-disk-space@v2.0.0
+        with:
+          tool-cache: false        # keep Python/Node tools used by the workflow
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Prepare tool packages (repo, cpio, rsync, ccache, ...)
+        run: |
+          set -euo pipefail
+          df -h /
+          # lumbroso's large-packages removal uninstalls some packages; reinstall what we need.
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git-core curl ca-certificates python3 cpio rsync \
+            zip unzip bzip2 lz4 xz-utils patch bc flex bison libssl-dev libelf-dev \
+            ccache file
+          # A recent repo launcher (Debian's package is often too old for 2026 manifests).
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          # repo/git need an identity; safe.directory for the mounted workspace.
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/ws"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/ws/common"
+          df -h /
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: rothko-memcomp-ccache-${{ inputs.repo_ref || '64aa39ae' }}-${{ github.run_id }}
+          restore-keys: |
+            rothko-memcomp-ccache-${{ inputs.repo_ref || '64aa39ae' }}-
+            rothko-memcomp-ccache-
+
+      - name: Sync Android ACK / Kleaf workspace
+        env:
+          MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'common-android17-6.18-lts' }}
+          MANIFEST_FILE: ${{ inputs.manifest_file || '' }}
+          JOBS: ${{ inputs.jobs || '8' }}
+        run: |
+          set -euo pipefail
+          export CCACHE_DIR="$HOME/.ccache"
+          mkdir -p "$HOME/bin" "$HOME/.ccache"
+          W="${GITHUB_WORKSPACE}/ws"
+          mkdir -p "$W"
+          cd "$W"
+          if [ -n "$MANIFEST_FILE" ]; then MANIFEST_ARGS=(-m "$MANIFEST_FILE"); else MANIFEST_ARGS=(); fi
+          repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" "${MANIFEST_ARGS[@]}" \
+            --depth=1 --partial-clone --clone-filter=blob:none --no-use-superproject -j"${JOBS:-8}"
+          repo sync -c --no-clone-bundle --no-tags --force-sync -j"${JOBS:-8}"
+          git -C common rev-parse HEAD || true
+          date -u
+          df -h /
+        timeout-minutes: 120
+
+      - name: Read workspace metadata
+        run: |
+          set -euo pipefail
+          W="${GITHUB_WORKSPACE}/ws"
+          {
+            echo "== common/bazel/constants.scl =="
+            cat "$W/common/bazel/constants.scl" 2>/dev/null || true
+            echo "== build/kernel =="
+            git -C "$W/build/kernel" rev-parse HEAD 2>/dev/null || true
+            echo "== bazel =="
+            "$W/tools/bazel" --version 2>/dev/null | head -1 || true
+          } | tee "$GITHUB_WORKSPACE/workspace-meta.txt"
+
+      - name: Put patched woaphone tree into common/
+        env:
+          REPO_MIRROR: ${{ inputs.repo_mirror || 'https://github.com/woaphone/android_kernel_xiaomi_rothko.git' }}
+          REPO_REF: ${{ inputs.repo_ref || '64aa39ae7e400138f42ce79c77be0765200480b8' }}
+          APPLY_MODE: ${{ inputs.apply_mode || 'overlay' }}
+        run: |
+          set -euo pipefail
+          W="${GITHUB_WORKSPACE}/ws"
+          K="$W/common"
+          DELIVERY="$GITHUB_WORKSPACE/.ci/rothko-memcomp"
+          cd "$K"
+          git config --global --add safe.directory "$K"
+          # Replace the already-synced ACK common/ contents with woaphone's tree.
+          find "$K" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          # Fetch only the needed history, blobless, to keep disk/network small.
+          git init -q "$W/common-src"
+          git -C "$W/common-src" remote add origin "$REPO_MIRROR"
+          if ! git -C "$W/common-src" fetch --depth=1 --filter=blob:none origin "$REPO_REF"; then
+            echo "!! fetch by ref '$REPO_REF' failed; falling back to default branch head"
+            git -C "$W/common-src" fetch --depth=1 --filter=blob:none origin
+          fi
+          git -C "$W/common-src" checkout -q --detach FETCH_HEAD
+          git -C "$W/common-src" rev-parse HEAD | tee "$GITHUB_WORKSPACE/common-head.txt"
+          if [ "$(cat "$GITHUB_WORKSPACE/common-head.txt")" != "$REPO_REF" ]; then
+            echo "!! warning: checked-out commit differs from requested $REPO_REF (upstream branch may have moved)" | tee -a "$GITHUB_WORKSPACE/common-head.txt"
+          fi
+          # Copy working tree (without .git) into common/.
+          tar -C "$W/common-src" --exclude=.git -cf - . | tar -C "$K" -xf -
+          rm -rf "$W/common-src"
+          if [ "$APPLY_MODE" = "patch" ]; then
+            bash "$DELIVERY/apply.sh" --patch "$K" || {
+              echo "!! git apply failed; falling back to overlay copy"
+              bash "$DELIVERY/apply.sh" "$K"
+            }
+          else
+            bash "$DELIVERY/apply.sh" "$K"
+          fi
+          df -h /
+
+      - name: Fetch extra firmware inputs
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_firmware }}
+        run: |
+          set -euo pipefail
+          W="${GITHUB_WORKSPACE}/ws"
+          D="$W/common/firmware/rothko"
+          mkdir -p "$D"
+          BINS=(
+            mali_csffw.bin
+            WIFI_MT6639_PATCH_MCU_dx3_1_hdr.bin
+            WIFI_RAM_CODE_MT6639_dx3_1.bin
+            BT_RAM_CODE_MT6639_dx3_1_hdr.bin
+            aw882xx_acf.bin
+            aw8697_haptic.bin
+            aw8697_rtp_1.bin
+          )
+          for f in "${BINS[@]}"; do
+            if [ -s "$D/$f" ]; then continue; fi
+            url="https://raw.githubusercontent.com/${VENDOR_BLOB_REPO}/${VENDOR_BLOB_REF}/proprietary/vendor/firmware/$f"
+            echo "fetch $f"
+            curl -fsSL --retry 3 --retry-delay 5 --max-time 180 -o "$D/$f" "$url" || {
+              echo "!! direct download failed for $f; trying GitHub API contents"
+              curl -fsSL --retry 3 --retry-delay 5 --max-time 180 -H "Accept: application/vnd.github.raw" \
+                -o "$D/$f" "https://api.github.com/repos/${VENDOR_BLOB_REPO}/contents/proprietary/vendor/firmware/$f?ref=${VENDOR_BLOB_REF}"
+            }
+          done
+          for f in wifi.cfg txpowerctrl.cfg lib3a.ccu_dummy remoteproc_scp; do
+            test -s "$D/$f" || { echo "!! missing tracked firmware config: $f"; exit 1; }
+          done
+          echo "$FW_HASHES" | (cd "$D" && sha256sum -c -)
+          ls -la "$D"
+
+      - name: Record effective config sources
+        run: |
+          set -euo pipefail
+          W="${GITHUB_WORKSPACE}/ws"
+          K="$W/common"
+          echo "== rothko_gki.fragment (memcomp section) =="
+          grep -n -E 'MEMCOMP|ZRAM|ZSWAP|SWAP|ZSMALLOC|CRYPTO_ZSTD' "$K/arch/arm64/configs/rothko_gki.fragment" || true
+          echo "== gki_defconfig zram/crypto =="
+          grep -n -E 'ZRAM|ZSWAP|^CONFIG_SWAP|MEMCOMP|CRYPTO_ZSTD|CRYPTO_LZ4' "$K/arch/arm64/configs/gki_defconfig" || true
+
+      - name: Build //common:rothko_dist with Kleaf
+        env:
+          JOBS: ${{ inputs.jobs || '8' }}
+          LTO: ${{ inputs.lto || 'none' }}
+          DEFCONFIGS: ${{ inputs.defconfigs || '//common:rothko_pmsg_ksu_v33_defconfigs' }}
+        run: |
+          set -euo pipefail
+          W="${GITHUB_WORKSPACE}/ws"
+          OUT="$W/out/rothko/dist-6.18.66-v53-memcomp"
+          cd "$W"
+          export CCACHE_DIR="$HOME/.ccache"
+          export USE_CCACHE=1
+          mkdir -p "$OUT"
+          OVERRIDE_ARGS=()
+          GBL_DIR="$W/build/kernel/kleaf/bzlmod/dev_fake_modules/gbl"
+          if [ -d "$GBL_DIR" ]; then
+            OVERRIDE_ARGS=(--override_module=gbl="$GBL_DIR")
+          else
+            echo "note: $GBL_DIR not present in this Kleaf version; building without --override_module=gbl"
+          fi
+          set +e
+          tools/bazel run --config=fast --jobs="${JOBS:-8}" --lto="${LTO:-none}" \
+            "${OVERRIDE_ARGS[@]}" \
+            --defconfig_fragment="${DEFCONFIGS:-//common:rothko_pmsg_ksu_v33_defconfigs}" \
+            //common:rothko_dist -- --destdir="$OUT" 2>&1 | tee "$GITHUB_WORKSPACE/kleaf-build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          exit "$rc"
+        timeout-minutes: 420
+
+      - name: Collect build outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          W="${GITHUB_WORKSPACE}/ws"
+          ART="$GITHUB_WORKSPACE/artifacts"
+          mkdir -p "$ART"
+          OUT="$W/out/rothko/dist-6.18.66-v53-memcomp"
+          if [ -d "$OUT" ]; then
+            cp -a "$OUT/." "$ART/" || true
+            echo "== dist files =="
+            (cd "$OUT" && find . -maxdepth 3 -type f -printf '%s\t%p\n' | sort -k2 | head -100) || true
+          fi
+          # Record effective .config from bazel-bin if the dist dir has none.
+          CFG="$(find "$W/bazel-bin/common/rothko_aarch64" -maxdepth 2 -name '.config' 2>/dev/null | head -1 || true)"
+          if [ -n "$CFG" ]; then
+            cp -f "$CFG" "$ART/config.effective" || true
+          elif [ -f "$OUT/.config" ]; then
+            cp -f "$OUT/.config" "$ART/config.effective" || true
+          fi
+          if [ -f "$ART/config.effective" ]; then
+            {
+              echo "== effective config: memcomp-related =="
+              grep -n -E '^(CONFIG_MEMCOMP|CONFIG_ZRAM|CONFIG_ZSWAP|CONFIG_SWAP|CONFIG_CRYPTO_ZSTD|CONFIG_CRYPTO_LZ4|CONFIG_ZSMALLOC|CONFIG_XXHASH|CONFIG_CRYPTO_ACOMP)' "$ART/config.effective" || true
+              echo "== # CONFIG_ZRAM is not set =="
+              grep -n -E '^# CONFIG_(ZRAM|ZSWAP) is not set' "$ART/config.effective" || true
+            } | tee "$GITHUB_WORKSPACE/config-check.log"
+          else
+            echo "!! no .config found (expected under bazel-bin/common/rothko_aarch64/)" | tee "$GITHUB_WORKSPACE/config-check.log"
+          fi
+          # Always keep these small diagnostic files.
+          cp -f "$GITHUB_WORKSPACE/workspace-meta.txt" "$ART/" 2>/dev/null || true
+          cp -f "$GITHUB_WORKSPACE/common-head.txt" "$ART/" 2>/dev/null || true
+          cp -f "$GITHUB_WORKSPACE/kleaf-build.log" "$ART/" 2>/dev/null || true
+          cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
+          du -sh "$ART" || true
+
+      - name: Upload artifacts (dist + logs)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rothko-6.18.66-v53-memcomp-dist
+          path: |
+            artifacts/
+            kleaf-build.log
+            config-check.log
+            workspace-meta.txt
+          if-no-files-found: warn
+          retention-days: 14
