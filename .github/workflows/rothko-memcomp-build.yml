@@ -183,7 +183,7 @@ jobs:
           cd "$W"
           if [ -n "$MANIFEST_FILE" ]; then MANIFEST_ARGS=(-m "$MANIFEST_FILE"); else MANIFEST_ARGS=(); fi
           repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" "${MANIFEST_ARGS[@]}" \
-            --depth=1 --partial-clone --clone-filter=blob:none --no-use-superproject -j"${JOBS:-8}"
+            --depth=1 --partial-clone --clone-filter=blob:none --no-use-superproject
           repo sync -c --no-clone-bundle --no-tags --force-sync -j"${JOBS:-8}"
           git -C common rev-parse HEAD || true
           date -u
