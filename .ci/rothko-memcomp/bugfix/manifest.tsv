@@ -1,0 +1,3 @@
+path	kind	orig_bytes	new_bytes	new_git_blob_sha1	orig_sha256
+drivers/extcon/extcon-mtk-usb.c	modify	21828	22169	2ceadb2dc452fa72cd07e161dec3a1f6e82b34f5	68e3122364676a0fc7aecc69318fbc25c27178830273241b027c9620b5a0399c
+drivers/power/supply/mt6375-charger.c	modify	146757	146894	ff73dd3af899bb692d276f5fe45038cf0aec2fa1	74fc0f5d651f1478124788e7b5e1cd9b435b4a4b65017fd656367d673b9018d0

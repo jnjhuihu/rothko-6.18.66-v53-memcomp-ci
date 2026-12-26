@@ -17,17 +17,49 @@
 ```
 k70u-memcomp/rothko-6.18.66-v53/
 ├── overlay/                 130 个 memcomp 文件 + 修改后的 rothko_gki.fragment（完整文件，直接覆盖 common/）
+├── bugfix/
+│   ├── overlay/             v53 设备修复（完整文件，memcomp 之后覆盖 common/）
+│   └── manifest.tsv         bugfix 基线清单（2 个 modify）
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
-│   └── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
+│   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
+│   └── 0003-rothko-v53-charger-usb-dcp.patch                 充电修复（见下）
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
 ├── workflow/
 │   └── rothko-memcomp-build.yml   GitHub Actions 工作流（见“GitHub Actions 编译”）
 ├── manifest.tsv             路径 / 新增或修改 / 原始字节数 / 新字节数 / 新 git blob SHA1 / 原始 SHA-256
-├── manifest.sha256          overlay 全量 SHA-256（sha256sum -c 可校验）
+├── manifest.sha256          overlay + bugfix 全量 SHA-256（sha256sum -c 可校验）
 └── README.md
+```
+
+## bugfix 阶段（v53 设备修复，`bugfix/`）
+
+首次构建上机后确认的充电问题修复（apply.sh 在 memcomp overlay 之后应用，基线校验/备份/回滚机制与 memcomp 相同）：
+
+### 1. `drivers/extcon/extcon-mtk-usb.c` — 强制 `bypss_typec_sink = true`
+
+v53 的 DT 没有 `mediatek,bypss-typec-sink` 属性，sink 接入时直接切 `USB_ROLE_DEVICE`，
+gadget D+/D- 上拉与 BC1.2 检测竞争，导致：
+
+- 充电时弹“USB 配置中”；
+- `keep_usb_data()` 把 DCP 强报为 SDP，`/sys/class/power_supply/usb/real_type` 显示 `USB` 而不是 `USB_DCP`。
+
+修复后等 BC1.2/PD 分类完成，仅 SDP/CDP 才进 `USB_ROLE_DEVICE`；DCP/PD 纯充电保持
+`USB_ROLE_NONE`，不再触发“USB 配置中”。
+
+### 2. `drivers/power/supply/mt6375-charger.c` — `usb` psy 上报 `USB_TYPE`
+
+v53 的 `rothko_usb` psy 属性表缺 `POWER_SUPPLY_PROP_USB_TYPE`，且 desc 无 `.usb_types`，
+userspace 无法读取充电协议。修复：属性表加 `POWER_SUPPLY_PROP_USB_TYPE`（返回当前
+`type`），desc 加 `.usb_types = MT6375_CHG_PSY_USB_TYPES`（UNKNOWN|SDP|CDP|DCP）。
+
+上机验证：
+
+```bash
+cat /sys/class/power_supply/usb/real_type      # 充电器应显示 USB_DCP
+cat /sys/class/power_supply/usb/usb_type       # 应显示 Unknown SDP CDP DCP 与当前值
 ```
 
 ## 配置改动（`arch/arm64/configs/rothko_gki.fragment`）
@@ -137,18 +169,19 @@ bash apply.sh --patch /path/to/workspace/common
 
 `apply.sh` 会：
 
-1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
+1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 2 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
 2. 将原文件备份到 `<common>/.memcomp_backup/`（只备份一次）；
-3. 把 `overlay/` 的 130 个文件 + fragment 复制到 `common/`。
+3. 把 `overlay/` 的 130 个文件 + fragment 复制到 `common/`；
+4. 再把 `bugfix/overlay/` 的 2 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
 
 回滚：
 
 ```bash
 bash revert.sh /path/to/workspace/common
-# 恢复备份的 26+fragment 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
+# 恢复备份的 26+fragment+2 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0003-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 

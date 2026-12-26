@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Revert apply.sh: restore the 26 modified files and the config fragment from
-# <common>/.memcomp_backup/, delete the 104 new files, then prune empty dirs.
+# <common>/.memcomp_backup/, delete the 104 new files, restore the bugfix
+# originals, then prune empty dirs.
 # Usage: bash revert.sh /path/to/common
 set -euo pipefail
 
@@ -11,14 +12,21 @@ BK="$K/.memcomp_backup"
 
 [ -d "$BK" ] || { echo "!! backup dir $BK not found; cannot revert" >&2; exit 1; }
 
+restore_from() {
+	local man="$1"
+	[ -f "$man" ] || return 0
+	while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
+		[ "$kind" = "modify" ] || [ "$kind" = "config" ] || continue
+		[ -e "$BK/$rel" ] || { echo "!! backup missing: $BK/$rel" >&2; exit 1; }
+		mkdir -p "$K/$(dirname "$rel")"
+		cp -p "$BK/$rel" "$K/$rel"
+		restored=$((restored + 1))
+	done < <(tail -n +2 "$man")
+}
+
 restored=0
-while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
-	[ "$kind" = "modify" ] || [ "$kind" = "config" ] || continue
-	[ -e "$BK/$rel" ] || { echo "!! backup missing: $BK/$rel" >&2; exit 1; }
-	mkdir -p "$K/$(dirname "$rel")"
-	cp -p "$BK/$rel" "$K/$rel"
-	restored=$((restored + 1))
-done < <(tail -n +2 "$HERE/manifest.tsv")
+restore_from "$HERE/manifest.tsv"
+restore_from "$HERE/bugfix/manifest.tsv"
 
 removed=0
 while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
