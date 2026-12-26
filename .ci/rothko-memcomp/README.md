@@ -19,11 +19,12 @@ k70u-memcomp/rothko-6.18.66-v53/
 ├── overlay/                 130 个 memcomp 文件 + 修改后的 rothko_gki.fragment（完整文件，直接覆盖 common/）
 ├── bugfix/
 │   ├── overlay/             v53 设备修复（完整文件，memcomp 之后覆盖 common/）
-│   └── manifest.tsv         bugfix 基线清单（2 个 modify）
+│   └── manifest.tsv         bugfix 基线清单（5 个 modify）
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
-│   └── 0003-rothko-v53-charger-usb-dcp.patch                 充电修复（见下）
+│   ├── 0003-rothko-v53-charger-usb-dcp.patch                 充电修复（见下）
+│   └── 0004-rothko-v53-touch-fod-finger-status.patch         触摸/指纹修复（见下）
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -60,6 +61,30 @@ userspace 无法读取充电协议。修复：属性表加 `POWER_SUPPLY_PROP_US
 ```bash
 cat /sys/class/power_supply/usb/real_type      # 充电器应显示 USB_DCP
 cat /sys/class/power_supply/usb/usb_type       # 应显示 Unknown SDP CDP DCP 与当前值
+```
+
+### 3. `drivers/input/touchscreen/rothko/ft3683/` — 手势退出写优先 + `touch_finger_status` 节点
+
+上机日志确认的两个触摸侧问题（dmesg `soft gesture exit failed: -74` 与 THP-HAL
+每 5 秒重试打开 `touch_finger_status` 失败）：
+
+- **`ft3683.c` 软退出改写优先**：`ft3683_exit_sleep_locked()` 在手指仍按住 FOD 时
+  亮屏，原实现先 `rmw_reg()`（先读）退出手势模式；控制器刚唤醒还在手势模式时读会
+  CRC 失败（-EBADMSG，实测 7 次亮屏 5+ 次失败），随即走硬复位（多耗 ~200ms）并
+  强制上报 FOD 抬起，指纹被判 "Up too fast"，必须按第二次。现改为与原厂
+  `fts_gesture_resume` 一致的纯写时序：直接写 `0xd0=0` 退手势、按缓存状态写
+  `0xcf`（清 suspend 位、保留 enable 位），不再触发硬复位。
+- **`xiaomi_touch_common.c` 补 `touch_finger_status` 节点**：v53 缺这个原厂节点，
+  THP-HAL 无限重试打不开。新增 RO 属性返回当前触点数（由 `ft3683_report()` 每次
+  中断统计，`ft3683_release_all()` 清零），变化时 `sysfs_notify()`。
+- **`xiaomi_touch_common.h`**：新增 `xiaomi_touch_report_finger_status()` 声明。
+
+上机验证：
+
+```bash
+dmesg | grep 'soft gesture exit'          # 修复后不应再出现 -74/硬复位
+ls /sys/class/touch/touch_dev/touch_finger_status   # 节点应存在
+cat /sys/class/touch/touch_dev/touch_finger_status  # 按住屏幕应为触点数
 ```
 
 ## 配置改动（`arch/arm64/configs/rothko_gki.fragment`）

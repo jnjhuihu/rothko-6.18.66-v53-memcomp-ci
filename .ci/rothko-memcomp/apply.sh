@@ -87,7 +87,8 @@ if [ "$MODE" = "check" ]; then
 	if command -v git >/dev/null 2>&1; then
 		git -C "$K" apply --check "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
 			"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
-			"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" && echo "git apply --check OK"
+			"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
+			"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch" && echo "git apply --check OK"
 	fi
 	exit 0
 fi
@@ -96,10 +97,12 @@ if [ "$MODE" = "patch" ]; then
 	command -v git >/dev/null 2>&1 || { echo "!! git not found; use overlay mode or install git" >&2; exit 1; }
 	git -C "$K" apply --check "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
-		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch"
+		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
+		"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch"
 	git -C "$K" apply "$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch" \
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch" \
-		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch"
+		"$HERE/patches/0003-rothko-v53-charger-usb-dcp.patch" \
+		"$HERE/patches/0004-rothko-v53-touch-fod-finger-status.patch"
 	echo "Patches applied. Revert with: git -C \"$K\" apply -R ... (or restore your tree)"
 	exit 0
 fi
@@ -136,7 +139,8 @@ done < <(tail -n +2 "$HERE/bugfix/manifest.tsv")
 
 echo
 echo "Applied memcomp overlay (104 new + 26 modified + $FRAGMENT)"
-echo "  + bugfix stage ($bf_count files: extcon bypss_typec_sink, mt6375 USB_TYPE/usb_types)."
+echo "  + bugfix stage ($bf_count files: extcon bypss_typec_sink, mt6375 USB_TYPE/usb_types,"
+echo "    ft3683 soft gesture exit write-only + touch_finger_status node)."
 echo "Originals are in $BK; revert with: bash \"$HERE/revert.sh\" \"$K\""
 echo "Next: build //common:rothko_dist (see README.md / .github workflow), then verify on device:"
 echo "  cat /sys/kernel/mm/memcomp/compressor"
