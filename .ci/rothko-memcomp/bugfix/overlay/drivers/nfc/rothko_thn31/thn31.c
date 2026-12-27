@@ -404,7 +404,7 @@ static int thn31_probe(struct i2c_client *client)
 	 * CIT reads it through /sys/nfc to pick the THN31 memory query.
 	 * Keep the misc attribute for existing HAL clients as well.
 	 */
-	ret = devm_device_add_groups(dev, thn31_groups);
+	ret = devm_device_add_group(dev, &thn31_group);
 	if (ret) {
 		dev_warn(dev, "failed to publish I2C chip_name: %d\n", ret);
 		ret = sysfs_create_link(NULL, &nfc->misc.this_device->kobj, "nfc");
