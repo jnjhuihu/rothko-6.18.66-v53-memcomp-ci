@@ -14,7 +14,7 @@
 # Overlay mode backs up the 26 modified files and the config fragment to
 # <common>/.memcomp_backup/ before copying the 130 memcomp files + fragment.
 # After the memcomp overlay the bugfix stage (bugfix/manifest.tsv) applies the
-# rothko v53 device fixes (USB role selection and touch recovery).  Revert
+# rothko v53 device fixes (USB role and port class, touch, NFC identity).  Revert
 # with: bash revert.sh /path/to/common
 set -euo pipefail
 
@@ -86,7 +86,7 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
 	patches=(
 		"$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch"
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch"
-		"$HERE/patches/0007-rothko-v53-touch-usb.patch"
+		"$HERE/patches/0008-rothko-v53-usb-fod-cit.patch"
 	)
 	command -v git >/dev/null 2>&1 || { echo "!! git not found; use overlay mode" >&2; exit 1; }
 	git -C "$K" apply --check "${patches[@]}"
@@ -132,7 +132,7 @@ done < <(tail -n +2 "$HERE/bugfix/manifest.tsv")
 
 echo
 echo "Applied memcomp overlay (104 new + 26 modified + $FRAGMENT)"
-echo "  + bugfix stage ($bf_count files: extcon USB role, FT3683 edge and FOD recovery)."
+echo "  + bugfix stage ($bf_count files: USB role/class, FT3683 edge/FOD, THN31 chip name)."
 echo "Originals are in $BK; revert with: bash \"$HERE/revert.sh\" \"$K\""
 echo "Next: build //common:rothko_dist (see README.md / .github workflow), then verify on device:"
 echo "  cat /sys/kernel/mm/memcomp/compressor"

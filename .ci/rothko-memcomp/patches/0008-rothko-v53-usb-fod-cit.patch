@@ -1,5 +1,5 @@
 diff --git a/drivers/extcon/extcon-mtk-usb.c b/drivers/extcon/extcon-mtk-usb.c
-index e755163..41da0f2 100644
+index e755163..8b1ddf9 100644
 --- a/drivers/extcon/extcon-mtk-usb.c
 +++ b/drivers/extcon/extcon-mtk-usb.c
 @@ -15,6 +15,7 @@
@@ -18,17 +18,25 @@ index e755163..41da0f2 100644
  
  	struct tcpc_device *tcpc_dev;
  	struct notifier_block tcpc_nb;
-@@ -296,117 +298,99 @@ enum mtk_usb_psy_class {
+@@ -290,123 +292,109 @@ static void mtk_usb_extcon_set_role(struct mtk_extcon_info *extcon, enum usb_rol
+ 
+ enum mtk_usb_psy_class {
+ 	MTK_USB_PSY_UNKNOWN = 0,
++	MTK_USB_PSY_PROVISIONAL_SDP,
+ 	MTK_USB_PSY_DATA_HOST,
+ 	MTK_USB_PSY_CHARGER_ONLY,
+ };
  
  #define MTK_USB_PSY_MAX_RETRIES	25
  
 -static enum mtk_usb_psy_class mtk_usb_psy_check_one(const char *name)
 +/*
-+ * The board's "usb" supply has a fixed TYPE=USB even for wall power.
-+ * Only primary_chg reports the actual BC1.2 result on the stock ABI.
++ * Use the primary BC1.2 result while the USB class mirrors it.
 + * A negotiated PD partner's USB communications bit takes precedence.
 + */
-+#define MTK_USB_SINK_SETTLE_MS	500
++/* A Xiaomi adapter can reset VBUS after SDP, then finish PD at 1.53 s.
++ * A real non-PD PC finished Type-C fallback at 2.47 s on this board. */
++#define MTK_USB_SINK_SETTLE_MS	2700
 +
 +static enum mtk_usb_psy_class mtk_usb_psy_classify(struct tcpc_device *tcpc)
  {
@@ -63,6 +71,8 @@ index e755163..41da0f2 100644
 +	    !power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &type)) {
 +		switch (type.intval) {
 +		case POWER_SUPPLY_USB_TYPE_SDP:
++			cls = MTK_USB_PSY_PROVISIONAL_SDP;
++			break;
 +		case POWER_SUPPLY_USB_TYPE_CDP:
  			cls = MTK_USB_PSY_DATA_HOST;
 -		else if (usb_type.intval != POWER_SUPPLY_USB_TYPE_UNKNOWN)
@@ -175,14 +185,14 @@ index e755163..41da0f2 100644
 -				queue_delayed_work(extcon->extcon_wq, &extcon->wq_psy,
 -						   msecs_to_jiffies(100));
 -			}
-+	} else if (cls == MTK_USB_PSY_DATA_HOST && cur == USB_ROLE_NONE &&
++	} else if (cls == MTK_USB_PSY_PROVISIONAL_SDP && cur == USB_ROLE_NONE &&
 +		   time_before(now, extcon->data_after)) {
 +		/* Let a late PD classification supersede provisional SDP
 +		 * before asserting the gadget pull-up. Never delay detach. */
 +		delay = extcon->data_after - now;
 +	} else {
 +		extcon->psy_retry = 0;
-+		next = cls == MTK_USB_PSY_DATA_HOST ? USB_ROLE_DEVICE : USB_ROLE_NONE;
++		next = cls == MTK_USB_PSY_CHARGER_ONLY ? USB_ROLE_NONE : USB_ROLE_DEVICE;
 +		if (next != cur) {
 +			/* Correct an earlier data role if a charger wins later. */
 +			extcon->pending_role = next;
@@ -198,7 +208,7 @@ index e755163..41da0f2 100644
  }
  
  static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
-@@ -446,6 +430,8 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
+@@ -446,6 +434,8 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
  		new_state = noti->typec_state.new_state;
  		mutex_lock(&extcon->lock);
  		extcon->attach_seq++;
@@ -207,7 +217,16 @@ index e755163..41da0f2 100644
  		extcon->psy_retry = 0;
  		mutex_unlock(&extcon->lock);
  		dev_info(extcon->dev, "TCPC typec state %u -> %u\n",
-@@ -509,8 +495,13 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
+@@ -481,7 +471,7 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
+ 		    (noti->pd_state.connected == PD_CONNECT_PE_READY_SNK ||
+ 		     noti->pd_state.connected == PD_CONNECT_PE_READY_SNK_PD30 ||
+ 		     noti->pd_state.connected == PD_CONNECT_PE_READY_SNK_APDO))
+-			queue_delayed_work(extcon->extcon_wq, &extcon->wq_psy, 0);
++			mod_delayed_work(extcon->extcon_wq, &extcon->wq_psy, 0);
+ 		break;
+ 	case TCP_NOTIFY_DR_SWAP:
+ 		dev_info(extcon->dev, "TCPC dr_swap new_role=%u",
+@@ -509,8 +499,13 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
  					"ignore DR_SWAP to DFP: peer has no USB comm capability");
  			else
  				mtk_usb_extcon_set_role(extcon, USB_ROLE_HOST);
@@ -223,7 +242,7 @@ index e755163..41da0f2 100644
  		break;
  	default:
  		break;
-@@ -543,6 +534,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
+@@ -543,9 +538,12 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
  	extcon->dev = dev;
  	mutex_init(&extcon->lock);
  	extcon->cur_role = USB_ROLE_NONE;
@@ -231,8 +250,13 @@ index e755163..41da0f2 100644
  	extcon->role_synced = false;
  	INIT_WORK(&extcon->wq_role, mtk_usb_extcon_apply_role_work);
  	INIT_DELAYED_WORK(&extcon->wq_psy, mtk_usb_extcon_psy_detector);
++	/* Also cover an already attached charger during boot. */
++	extcon->data_after = jiffies + msecs_to_jiffies(MTK_USB_SINK_SETTLE_MS);
+ 
+ 	extcon->edev = devm_extcon_dev_allocate(dev, usb_extcon_cable);
+ 	if (IS_ERR(extcon->edev))
 diff --git a/drivers/input/touchscreen/rothko/ft3683/ft3683.c b/drivers/input/touchscreen/rothko/ft3683/ft3683.c
-index fc3054c..ae7608f 100644
+index fc3054c..633a87c 100644
 --- a/drivers/input/touchscreen/rothko/ft3683/ft3683.c
 +++ b/drivers/input/touchscreen/rothko/ft3683/ft3683.c
 @@ -16,7 +16,10 @@
@@ -254,8 +278,12 @@ index fc3054c..ae7608f 100644
  #include <linux/power_supply.h>
  #include <linux/wait.h>
  
-@@ -136,6 +140,16 @@ struct ft3683 {
+@@ -134,8 +138,20 @@ struct ft3683 {
+ 	bool fod_icon_enabled;
+ 	bool fod_pressed;
  	bool fod_gesture_slot_active;
++	bool fod_area_active;
++	u32 fod_area_presses;
  	u8 fod_id;
  	u32 fod_overlap;
 +	/* A wake check belongs to one soft exit. The first complete touch
@@ -271,7 +299,7 @@ index fc3054c..ae7608f 100644
  	bool aod_enabled;
  	bool charger_mode;
  	struct work_struct charger_work;
-@@ -536,9 +550,16 @@ static void ft3683_report_key_pulse(struct input_dev *input, unsigned int code)
+@@ -536,9 +552,18 @@ static void ft3683_report_key_pulse(struct input_dev *input, unsigned int code)
  	input_sync(input);
  }
  
@@ -285,10 +313,20 @@ index fc3054c..ae7608f 100644
 +		ft3683_release_fod_gesture_slot_locked(ts);
 +		return;
 +	}
++	if (!pressed)
++		ts->fod_area_active = false;
  	if (ts->fod_pressed == pressed)
  		return;
  
-@@ -572,6 +593,7 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
+@@ -558,6 +583,7 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
+ {
+ 	struct input_dev *input = ts->input;
+ 
++	ts->fod_area_active = false;
+ 	if (ts->fod_pressed) {
+ 		ts->fod_pressed = false;
+ 		input_report_key(input, FT_FOD_KEY, 0);
+@@ -572,6 +598,7 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
  		input_mt_sync_frame(input);
  		input_sync(input);
  		ts->fod_gesture_slot_active = false;
@@ -296,7 +334,7 @@ index fc3054c..ae7608f 100644
  	}
  	ts->fod_overlap = 0;
  	ts->fod_id = FT_FOD_ID_INVALID;
-@@ -580,9 +602,63 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
+@@ -580,9 +607,69 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
  /* Caller holds ts->lock. */
  static void ft3683_release_all(struct ft3683 *ts)
  {
@@ -322,7 +360,7 @@ index fc3054c..ae7608f 100644
 +static void ft3683_edge_start(struct ft3683 *ts, unsigned long contacts,
 +			      u32 x, u32 *y, bool fod_down)
 +{
-+	u32 dx, dy, scale = ts->factor;
++	u32 dx, dy, limit, scale = ts->factor;
 +
 +	if (!ts->edge_start_filter || !is_power_of_2(contacts) ||
 +	    ts->raw_enabled || fod_down || ts->fod_pressed ||
@@ -349,9 +387,15 @@ index fc3054c..ae7608f 100644
 +
 +	dx = max(x, ts->edge_x) - min(x, ts->edge_x);
 +	dy = max(*y, ts->edge_y) - min(*y, ts->edge_y);
++	/* The very outer strip sees up to 5.5 px of vertical jitter.
++	 * Leave the wider back region and all horizontal motion unchanged. */
++	limit = FT_EDGE_JITTER_PX;
++	if (ts->edge_x - ts->coords[0] < 32 * scale ||
++	    ts->coords[2] - ts->edge_x < 32 * scale)
++		limit = 6;
 +	if (contacts != ts->active_contacts ||
 +	    ktime_get_ns() - ts->edge_ns >= FT_EDGE_START_NS ||
-+	    max(dx, dy) >= FT_EDGE_JITTER_PX * scale || (dx && dx >= dy)) {
++	    max(dx, dy) >= limit * scale || (dx && dx >= dy)) {
 +		ts->edge_tracking = false;
 +		return;
 +	}
@@ -360,7 +404,44 @@ index fc3054c..ae7608f 100644
  }
  
  /*
-@@ -631,10 +707,11 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
+@@ -594,7 +681,9 @@ static bool ft3683_read_fod_awake_locked(struct ft3683 *ts)
+ 	u8 fod_buf[FT_FOD_DATA_LEN] = { 0 };
+ 	int ret;
+ 
+-	if (!ts->fod_enabled && !ts->fod_pressed)
++	/* A real point now owns this press. Some firmware keeps returning
++	 * a stale gesture UP/slot 9 while the awake contact is in slot 0. */
++	if (ts->fod_area_active || (!ts->fod_enabled && !ts->fod_pressed))
+ 		return false;
+ 
+ 	ret = ft3683_read(ts, FT_REG_FOD_DATA, fod_buf, sizeof(fod_buf));
+@@ -626,15 +715,39 @@ static bool ft3683_read_fod_awake_locked(struct ft3683 *ts)
+ 	return ts->fod_enabled && ts->nonui_mode != 2;
+ }
+ 
++/*
++ * Native rothko optical sensor bounds: (505, 2339), 210 x 210 on
++ * the 1220 x 2712 panel. Normal point frames use scaled coordinates.
++ * A point can request a scan only while userspace has armed FOD.
++ * The secure fingerprint service still performs the entire match.
++ */
++static bool ft3683_in_fod_area(struct ft3683 *ts, u32 x, u32 y)
++{
++	u32 dx, dy;
++
++	if (!ts->factor || ts->coords[0] || ts->coords[1] ||
++	    ts->coords[2] + 1 != 1220 * ts->factor ||
++	    ts->coords[3] + 1 != 2712 * ts->factor)
++		return false;
++	x /= ts->factor;
++	y /= ts->factor;
++	dx = x > 610 ? x - 610 : 610 - x;
++	dy = y > 2444 ? y - 2444 : 2444 - y;
++	return dx * dx + dy * dy <= 105 * 105;
++}
++
+ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
+ {
  	struct input_dev *input = ts->input;
  	u8 type = data[1] >> 4;
  	u8 count = data[1] & 0x0f;
@@ -369,11 +450,13 @@ index fc3054c..ae7608f 100644
  	unsigned int step, base, records, i;
  	bool has_contact = false;
  	bool fod_slot_up = false;
++	bool area_held = ts->fod_area_active;
++	bool area_down = false;
 +	unsigned int fingers = 0;
  
  	if (data[1] == 0xff && data[2] == 0xff &&
  	    data[3] == 0xff && data[4] == 0xff) {
-@@ -681,6 +758,8 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
+@@ -681,6 +794,8 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
  			continue;
  		if (id >= ts->max_points || test_and_set_bit(id, &seen))
  			return -EPROTO;
@@ -382,7 +465,7 @@ index fc3054c..ae7608f 100644
  	}
  
  	for (i = 0; i < records; i++) {
-@@ -701,6 +780,7 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
+@@ -701,6 +816,7 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
  			continue;
  		}
  		has_contact = true;
@@ -390,22 +473,48 @@ index fc3054c..ae7608f 100644
  		if (type == 2) {
  			x = ((p[0] & 0x0f) << 12) | (p[1] << 4) | (p[4] >> 4);
  			y = ((p[2] & 0x0f) << 12) | (p[3] << 4) | (p[4] & 0x0f);
-@@ -737,6 +817,7 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
+@@ -737,7 +853,28 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
  		}
  		x = clamp(x, ts->coords[0], ts->coords[2]);
  		y = clamp(y, ts->coords[1], ts->coords[3]);
+-		if (ts->fod_overlap == FT_FOD_OVERLAP_AREA &&
++		/* Accept a new single-finger DOWN, never a swipe into the icon.
++		 * A valid E1 event has priority. Once acquired, follow only
++		 * the original slot and end on departure, UP or a missing ID. */
++		if (ts->fod_enabled && ts->nonui_mode != 2 && !ts->suspended &&
++		    !ts->gesture_armed && !ts->pm_suspended && !ts->tui_active &&
++		    !ts->raw_enabled &&
++		    ((area_held && id == ts->fod_id) ||
++		     (!ts->fod_pressed && !ts->active_contacts &&
++		      is_power_of_2(contacts) && (!fod_down || ts->fod_id != id))) &&
++		    ft3683_in_fod_area(ts, x, y)) {
++			area_down = true;
++			fod_down = true;
++			ts->fod_id = id;
++			ts->fod_overlap = FT_FOD_OVERLAP_AREA;
++			if (!area_held) {
++				ts->fod_area_presses++;
++				dev_info_once(&ts->spi->dev, "awake FOD via active contact\n");
++			}
++		}
 +		ft3683_edge_start(ts, contacts, x, &y, fod_down);
- 		if (ts->fod_overlap == FT_FOD_OVERLAP_AREA &&
++		if ((!area_held || area_down) &&
++		    ts->fod_overlap == FT_FOD_OVERLAP_AREA &&
  		    (ts->fod_id == FT_FOD_ID_INVALID || id == ts->fod_id)) {
  			width_major = FT_FOD_OVERLAP_AREA;
-@@ -757,6 +838,16 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
+ 			width_minor = FT_FOD_OVERLAP_AREA;
+@@ -757,6 +894,20 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
  		input_report_abs(input, ABS_MT_WIDTH_MAJOR, width_major);
  		input_report_abs(input, ABS_MT_WIDTH_MINOR, width_minor);
  	}
 +	/* DROP_UNUSED retires missing slots even without an explicit UP.
 +	 * A different active finger must not keep the old FOD key down. */
-+	if (ts->fod_id < ts->max_points && !(contacts & BIT(ts->fod_id)))
++	if (area_down)
++		fod_slot_up = false;
++	else if (area_held ||
++		 (ts->fod_id < ts->max_points && !(contacts & BIT(ts->fod_id))))
 +		fod_slot_up = true;
++	ts->fod_area_active = area_down;
 +	ts->active_contacts = contacts;
 +	if (!contacts)
 +		ts->edge_tracking = false;
@@ -415,7 +524,7 @@ index fc3054c..ae7608f 100644
  	input_mt_sync_frame(input);
  	if (fod_down && has_contact && !fod_slot_up) {
  		if (!ts->fod_pressed) {
-@@ -832,6 +923,7 @@ static void ft3683_handle_gesture_locked(struct ft3683 *ts)
+@@ -832,6 +983,7 @@ static void ft3683_handle_gesture_locked(struct ft3683 *ts)
  				ts->fod_id = slot;
  				ts->fod_overlap = FT_FOD_OVERLAP_AREA;
  				ts->fod_gesture_slot_active = true;
@@ -423,7 +532,7 @@ index fc3054c..ae7608f 100644
  				ts->fod_pressed = true;
  
  				input_mt_slot(input, slot);
-@@ -849,6 +941,7 @@ static void ft3683_handle_gesture_locked(struct ft3683 *ts)
+@@ -849,6 +1001,7 @@ static void ft3683_handle_gesture_locked(struct ft3683 *ts)
  				input_report_abs(input, ABS_MT_WIDTH_MINOR,
  						 FT_FOD_OVERLAP_AREA);
  				input_report_abs(input, ABS_MT_PRESSURE, area);
@@ -431,10 +540,23 @@ index fc3054c..ae7608f 100644
  				input_sync(input);
  				if (newly_pressed)
  					xiaomi_touch_report_fod(&ts->spi->dev, true);
-@@ -966,6 +1059,32 @@ static ssize_t firmware_version_show(struct device *dev,
+@@ -966,6 +1119,45 @@ static ssize_t firmware_version_show(struct device *dev,
  }
  static DEVICE_ATTR_RO(firmware_version);
  
++static ssize_t fod_area_presses_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct ft3683 *ts = dev_get_drvdata(dev);
++	u32 count;
++
++	mutex_lock(&ts->lock);
++	count = ts->fod_area_presses;
++	mutex_unlock(&ts->lock);
++	return sysfs_emit(buf, "%u\n", count);
++}
++static DEVICE_ATTR_RO(fod_area_presses);
++
 +static ssize_t edge_start_filter_show(struct device *dev,
 +				      struct device_attribute *attr, char *buf)
 +{
@@ -464,7 +586,7 @@ index fc3054c..ae7608f 100644
  static void ft3683_power_off(void *arg)
  {
  	struct ft3683 *ts = arg;
-@@ -1017,6 +1136,8 @@ static bool ft3683_wants_gesture(struct ft3683 *ts)
+@@ -1017,6 +1209,8 @@ static bool ft3683_wants_gesture(struct ft3683 *ts)
  		ts->nonui_mode == 0);
  }
  
@@ -473,7 +595,7 @@ index fc3054c..ae7608f 100644
  /* Caller holds pm_lock (never ts->lock, so disable_irq cannot deadlock irq). */
  static int ft3683_enter_sleep_locked(struct ft3683 *ts)
  {
-@@ -1027,8 +1148,11 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
+@@ -1027,8 +1221,11 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
  	if (ts->suspended || ts->tui_active)
  		return 0;
  	if (ft3683_wants_gesture(ts)) {
@@ -485,7 +607,7 @@ index fc3054c..ae7608f 100644
  		ret = 0;
  		for (i = 0; i < ARRAY_SIZE(gesture_regs) && !ret; i++)
  			ret = ft3683_write_reg(ts, gesture_regs[i], 0xff);
-@@ -1041,6 +1165,19 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
+@@ -1041,6 +1238,19 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
  		if (!ret)
  			ret = ft3683_rmw_reg(ts, FT_REG_FOD,
  					     FT_FOD_ENABLE_BIT, ts->fod_enabled);
@@ -505,7 +627,7 @@ index fc3054c..ae7608f 100644
  		if (!ret) {
  			ts->gesture_armed = true;
  			mutex_unlock(&ts->lock);
-@@ -1066,11 +1203,13 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
+@@ -1066,11 +1276,13 @@ static int ft3683_enter_sleep_locked(struct ft3683 *ts)
  }
  
  /* Caller holds pm_lock and ts->lock after controller wake/reset. */
@@ -521,7 +643,7 @@ index fc3054c..ae7608f 100644
  		ret = ft3683_rmw_reg(ts, FT_REG_FOD, FT_FOD_ENABLE_BIT, true);
  		if (ret)
  			dev_warn(&ts->spi->dev, "restore FOD reg failed: %d\n", ret);
-@@ -1106,6 +1245,69 @@ static void ft3683_restore_modes_locked(struct ft3683 *ts)
+@@ -1106,6 +1318,69 @@ static void ft3683_restore_modes_locked(struct ft3683 *ts)
  	}
  }
  
@@ -591,7 +713,7 @@ index fc3054c..ae7608f 100644
  static int ft3683_exit_sleep_locked(struct ft3683 *ts)
  {
  	int attempt, ret = 0;
-@@ -1128,15 +1330,19 @@ static int ft3683_exit_sleep_locked(struct ft3683 *ts)
+@@ -1128,15 +1403,19 @@ static int ft3683_exit_sleep_locked(struct ft3683 *ts)
  	 * screen-off FOD press is in flight so fingerprint unlock continues.
  	 */
  	if (was_gesture && ts->fod_pressed) {
@@ -618,7 +740,7 @@ index fc3054c..ae7608f 100644
  		if (!ret)
  			keep_fod = true;
  		else
-@@ -1155,14 +1361,19 @@ static int ft3683_exit_sleep_locked(struct ft3683 *ts)
+@@ -1155,14 +1434,19 @@ static int ft3683_exit_sleep_locked(struct ft3683 *ts)
  		}
  		if (!ret) {
  			ft3683_ensure_point_mode(ts);
@@ -640,7 +762,7 @@ index fc3054c..ae7608f 100644
  	}
  	mutex_unlock(&ts->lock);
  	ts->suspended = false;
-@@ -1285,7 +1496,7 @@ static int ft3683_set_mode(struct ft3683 *ts, struct xiaomi_touch_request *req)
+@@ -1285,7 +1569,7 @@ static int ft3683_set_mode(struct ft3683 *ts, struct xiaomi_touch_request *req)
  	case XIAOMI_TOUCH_MODE_PANEL_ORIENTATION:
  		if (value < 0 || value > game_max[req->mode])
  			return -EINVAL;
@@ -649,15 +771,16 @@ index fc3054c..ae7608f 100644
  #if IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST)
  		if (req->mode == XIAOMI_TOUCH_MODE_GAME_MODE)
  			rothko_touch_boost_game_mode(value != 0);
-@@ -1614,6 +1825,7 @@ static DEVICE_ATTR_WO(force_upgrade);
+@@ -1614,6 +1898,8 @@ static DEVICE_ATTR_WO(force_upgrade);
  
  static struct attribute *ft3683_attrs[] = {
  	&dev_attr_firmware_version.attr,
 +	&dev_attr_edge_start_filter.attr,
++	&dev_attr_fod_area_presses.attr,
  	&dev_attr_upgrade_bin.attr,
  	&dev_attr_force_upgrade.attr,
  	NULL,
-@@ -1751,6 +1963,7 @@ static int ft3683_probe(struct spi_device *spi)
+@@ -1751,6 +2037,7 @@ static int ft3683_probe(struct spi_device *spi)
  		return -ENOMEM;
  	ts->spi = spi;
  	ts->fod_id = FT_FOD_ID_INVALID;
@@ -665,7 +788,7 @@ index fc3054c..ae7608f 100644
  	ts->game_modes[XIAOMI_TOUCH_MODE_UP_THRESHOLD] = 3;
  	ts->game_modes[XIAOMI_TOUCH_MODE_TOLERANCE] = 2;
  	ts->game_modes[XIAOMI_TOUCH_MODE_AIM_SENSITIVITY] = 2;
-@@ -1760,6 +1973,7 @@ static int ft3683_probe(struct spi_device *spi)
+@@ -1760,6 +2047,7 @@ static int ft3683_probe(struct spi_device *spi)
  	mutex_init(&ts->lock);
  	mutex_init(&ts->pm_lock);
  	INIT_WORK(&ts->charger_work, ft3683_charger_work);
@@ -673,7 +796,7 @@ index fc3054c..ae7608f 100644
  	init_waitqueue_head(&ts->tui_wait);
  	spi_set_drvdata(spi, ts);
  	ts->max_points = FT3683_POINTS;
-@@ -1882,6 +2096,11 @@ static int ft3683_probe(struct spi_device *spi)
+@@ -1882,6 +2170,11 @@ static int ft3683_probe(struct spi_device *spi)
  	dev_info(dev, "FT3683 ready: irq=%d fw=0x%02x cs_pin=%d coords=%u..%u x %u..%u factor=%u\n",
  		 spi->irq, fw_ver, !!ts->cs_spi_mode, ts->coords[0], ts->coords[2],
  		 ts->coords[1], ts->coords[3], ts->factor);
@@ -685,7 +808,7 @@ index fc3054c..ae7608f 100644
  	device_init_wakeup(dev, true);
  	ret = devm_xiaomi_touch_register(dev, &ft3683_xiaomi_ops, ts, ts->factor);
  	if (ret)
-@@ -1922,24 +2141,20 @@ static int ft3683_resume(struct device *dev)
+@@ -1922,24 +2215,20 @@ static int ft3683_resume(struct device *dev)
  	int ret = 0;
  
  	mutex_lock(&ts->pm_lock);
@@ -793,3 +916,192 @@ index ca07fce..298d370 100644
  
  /* DSI0 display blank/low-power transition; sleepable context only. */
  int xiaomi_touch_panel_blank(bool blank);
+diff --git a/drivers/nfc/rothko_thn31/thn31.c b/drivers/nfc/rothko_thn31/thn31.c
+index 6017ef3..3cb8d4c 100644
+--- a/drivers/nfc/rothko_thn31/thn31.c
++++ b/drivers/nfc/rothko_thn31/thn31.c
+@@ -399,8 +399,18 @@ static int thn31_probe(struct i2c_client *client)
+ 		gpiod_set_value_cansleep(nfc->ven, 0);
+ 		return dev_err_probe(dev, ret, "tms_nfc registration\n");
+ 	}
+-	/* Keep the stock Android ABI after the real transport is registered. */
+-	ret = sysfs_create_link(NULL, &nfc->misc.this_device->kobj, "nfc");
++	/*
++	 * Vendor genfscon labels <i2c-client>/chip_name as sysfs_chip_name.
++	 * CIT reads it through /sys/nfc to pick the THN31 memory query.
++	 * Keep the misc attribute for existing HAL clients as well.
++	 */
++	ret = devm_device_add_groups(dev, thn31_groups);
++	if (ret) {
++		dev_warn(dev, "failed to publish I2C chip_name: %d\n", ret);
++		ret = sysfs_create_link(NULL, &nfc->misc.this_device->kobj, "nfc");
++	} else {
++		ret = sysfs_create_link(NULL, &dev->kobj, "nfc");
++	}
+ 	if (ret)
+ 		dev_warn(dev, "failed to link /sys/nfc: %d\n", ret);
+ 	else
+diff --git a/drivers/power/supply/mt6375-charger.c b/drivers/power/supply/mt6375-charger.c
+index ec31ee7..abcdf53 100644
+--- a/drivers/power/supply/mt6375-charger.c
++++ b/drivers/power/supply/mt6375-charger.c
+@@ -333,6 +333,7 @@ struct mt6375_chg_data {
+ 	struct power_supply *usb_psy;
+ 	struct power_supply *ac_psy;
+ 	struct power_supply_desc psy_desc;
++	struct power_supply_desc usb_desc;
+ 	struct regulator_dev *rdev;
+ 	struct regulator_desc rdesc;
+ 	struct iio_channel *iio_adcs;
+@@ -1127,6 +1128,51 @@ static enum power_supply_type mt6375_chg_get_psy_type(
+ 	return POWER_SUPPLY_TYPE_USB;
+ }
+ 
++static bool rothko_is_ac(int attach, int type)
++{
++	if (attach == ATTACH_TYPE_PD_DCP || attach == ATTACH_TYPE_PD_NONSTD)
++		return true;
++	return attach > ATTACH_TYPE_NONE && attach < ATTACH_TYPE_PD &&
++	       type == POWER_SUPPLY_USB_TYPE_DCP;
++}
++
++/*
++ * The userspace "usb" supply represents the physical cable, including
++ * AC adapters. Android reads its TYPE on each update. Keep ONLINE/PRESENT
++ * stable through PD/PPS transitions and report the actual port class.
++ * Do not feed this presentation back into charger negotiation or limits.
++ */
++static enum power_supply_usb_type rothko_port_type(int attach, int type)
++{
++	if (attach == ATTACH_TYPE_NONE)
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	if (rothko_is_ac(attach, type))
++		return POWER_SUPPLY_USB_TYPE_DCP;
++	if (attach == ATTACH_TYPE_PD_SDP)
++		return POWER_SUPPLY_USB_TYPE_SDP;
++	return type;
++}
++
++/* Caller holds attach_lock. The descriptor belongs to this instance. */
++static void rothko_sync_usb_type_locked(struct mt6375_chg_data *ddata)
++{
++	int idx = ddata->active_idx;
++	int attach = atomic_read(&ddata->attach[idx]);
++	enum power_supply_type supply = POWER_SUPPLY_TYPE_USB;
++
++	switch (rothko_port_type(attach, ddata->psy_usb_type[idx])) {
++	case POWER_SUPPLY_USB_TYPE_DCP:
++		supply = POWER_SUPPLY_TYPE_USB_DCP;
++		break;
++	case POWER_SUPPLY_USB_TYPE_CDP:
++		supply = POWER_SUPPLY_TYPE_USB_CDP;
++		break;
++	default:
++		break;
++	}
++	WRITE_ONCE(ddata->usb_desc.type, supply);
++}
++
+ static int mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
+ 					  enum mt6375_attach_trigger trig,
+ 					  int attach)
+@@ -1268,6 +1314,9 @@ static int mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
+ 
+ 	ddata->active_idx = active_idx;
+ 
++	if (ddata->usb_psy)
++		rothko_sync_usb_type_locked(ddata);
++
+ 	/* Report the physical connection before the BC1.2/CDP wait. */
+ 	online = atomic_read(&ddata->attach[active_idx]) != ATTACH_TYPE_NONE;
+ 	if (ddata->usb_psy && (was_online != online ||
+@@ -1568,7 +1617,10 @@ static bool mt6375_chg_keep_usb_data(struct mt6375_chg_data *ddata, int idx,
+ {
+ 	bool cdp;
+ 
+-	if (!mt6375_usb_device_role(ddata->dev))
++	/* A stale gadget role cannot override a confirmed wall adapter. */
++	if (port == PORT_STAT_DCP ||
++	    rothko_is_ac(atomic_read(&ddata->attach[idx]), ddata->psy_usb_type[idx]) ||
++	    !mt6375_usb_device_role(ddata->dev))
+ 		return false;
+ 
+ 	cdp = port == PORT_STAT_CDP ||
+@@ -1911,6 +1963,7 @@ out:
+ 		power_supply_changed(ddata->psy);
+ #endif
+ 	if (rpt_psy && ddata->usb_psy) {
++		rothko_sync_usb_type_locked(ddata);
+ 		power_supply_changed(ddata->usb_psy);
+ 		if (ddata->ac_psy)
+ 			power_supply_changed(ddata->ac_psy);
+@@ -3930,14 +3983,6 @@ static int mt6375_chg_get_iio_adc(struct mt6375_chg_data *ddata)
+ 	return 0;
+ }
+ 
+-static bool rothko_is_ac(int attach, int type)
+-{
+-	if (attach == ATTACH_TYPE_PD_DCP || attach == ATTACH_TYPE_PD_NONSTD)
+-		return true;
+-	return attach > ATTACH_TYPE_NONE && attach < ATTACH_TYPE_PD &&
+-	       type == POWER_SUPPLY_USB_TYPE_DCP;
+-}
+-
+ static int rothko_ac_get_property(struct power_supply *psy,
+ 				  enum power_supply_property property,
+ 				  union power_supply_propval *val)
+@@ -3968,6 +4013,7 @@ static const struct power_supply_desc rothko_ac_desc = {
+ };
+ 
+ static const enum power_supply_property rothko_usb_properties[] = {
++	POWER_SUPPLY_PROP_USB_TYPE,
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_PRESENT,
+ 	POWER_SUPPLY_PROP_CURRENT_MAX,
+@@ -3993,6 +4039,9 @@ static int rothko_usb_get_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_PRESENT:
+ 		val->intval = attach != ATTACH_TYPE_NONE;
+ 		return 0;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = rothko_port_type(attach, type);
++		return 0;
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+ 		/* Only report the known USB data-port limits, not a PD estimate. */
+@@ -4030,6 +4079,10 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
+ 
+ 	if (attach == ATTACH_TYPE_NONE)
+ 		return sysfs_emit(buf, "Unknown\n");
++	/* PD_DCP is the dedicated-port class. pd_type, pd_authentication
++	 * and quick_charge_type still describe the negotiated protocol. */
++	if (attach == ATTACH_TYPE_PD_DCP)
++		return sysfs_emit(buf, "USB_DCP\n");
+ 	if (attach >= ATTACH_TYPE_PD && attach < ATTACH_TYPE_MAX)
+ 		return sysfs_emit(buf, "USB_PD\n");
+ 	if (type < 0 || type >= ARRAY_SIZE(types))
+@@ -4740,6 +4793,7 @@ static const struct power_supply_desc rothko_usb_desc = {
+ 	.name = "usb",
+ 	.type = POWER_SUPPLY_TYPE_USB,
+ 	.properties = rothko_usb_properties,
++	.usb_types = MT6375_CHG_PSY_USB_TYPES,
+ 	.num_properties = ARRAY_SIZE(rothko_usb_properties),
+ 	.get_property = rothko_usb_get_property,
+ 	.external_power_changed = power_supply_changed,
+@@ -4773,7 +4827,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+ 		};
+ 		struct power_supply *usb;
+ 
+-		usb = devm_power_supply_register(ddata->dev, &rothko_usb_desc, &usb_cfg);
++		ddata->usb_desc = rothko_usb_desc;
++		usb = devm_power_supply_register(ddata->dev, &ddata->usb_desc, &usb_cfg);
+ 		if (IS_ERR(usb)) {
+ 			dev_warn(ddata->dev, "Failed to register USB power supply: %pe\n", usb);
+ 		} else {
+@@ -4786,6 +4841,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+ 			mutex_lock(&ddata->attach_lock);
+ 			ddata->ac_psy = IS_ERR(ac) ? NULL : ac;
+ 			ddata->usb_psy = usb;
++			rothko_sync_usb_type_locked(ddata);
+ 			power_supply_changed(usb);
+ 			if (ddata->ac_psy)
+ 				power_supply_changed(ddata->ac_psy);

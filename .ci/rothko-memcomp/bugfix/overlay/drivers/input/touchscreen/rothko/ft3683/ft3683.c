@@ -138,6 +138,8 @@ struct ft3683 {
 	bool fod_icon_enabled;
 	bool fod_pressed;
 	bool fod_gesture_slot_active;
+	bool fod_area_active;
+	u32 fod_area_presses;
 	u8 fod_id;
 	u32 fod_overlap;
 	/* A wake check belongs to one soft exit. The first complete touch
@@ -560,6 +562,8 @@ static void ft3683_set_fod_pressed_locked(struct ft3683 *ts, bool pressed)
 		ft3683_release_fod_gesture_slot_locked(ts);
 		return;
 	}
+	if (!pressed)
+		ts->fod_area_active = false;
 	if (ts->fod_pressed == pressed)
 		return;
 
@@ -579,6 +583,7 @@ static void ft3683_release_fod_gesture_slot_locked(struct ft3683 *ts)
 {
 	struct input_dev *input = ts->input;
 
+	ts->fod_area_active = false;
 	if (ts->fod_pressed) {
 		ts->fod_pressed = false;
 		input_report_key(input, FT_FOD_KEY, 0);
@@ -624,7 +629,7 @@ static void ft3683_release_all(struct ft3683 *ts)
 static void ft3683_edge_start(struct ft3683 *ts, unsigned long contacts,
 			      u32 x, u32 *y, bool fod_down)
 {
-	u32 dx, dy, scale = ts->factor;
+	u32 dx, dy, limit, scale = ts->factor;
 
 	if (!ts->edge_start_filter || !is_power_of_2(contacts) ||
 	    ts->raw_enabled || fod_down || ts->fod_pressed ||
@@ -651,9 +656,15 @@ static void ft3683_edge_start(struct ft3683 *ts, unsigned long contacts,
 
 	dx = max(x, ts->edge_x) - min(x, ts->edge_x);
 	dy = max(*y, ts->edge_y) - min(*y, ts->edge_y);
+	/* The very outer strip sees up to 5.5 px of vertical jitter.
+	 * Leave the wider back region and all horizontal motion unchanged. */
+	limit = FT_EDGE_JITTER_PX;
+	if (ts->edge_x - ts->coords[0] < 32 * scale ||
+	    ts->coords[2] - ts->edge_x < 32 * scale)
+		limit = 6;
 	if (contacts != ts->active_contacts ||
 	    ktime_get_ns() - ts->edge_ns >= FT_EDGE_START_NS ||
-	    max(dx, dy) >= FT_EDGE_JITTER_PX * scale || (dx && dx >= dy)) {
+	    max(dx, dy) >= limit * scale || (dx && dx >= dy)) {
 		ts->edge_tracking = false;
 		return;
 	}
@@ -670,7 +681,9 @@ static bool ft3683_read_fod_awake_locked(struct ft3683 *ts)
 	u8 fod_buf[FT_FOD_DATA_LEN] = { 0 };
 	int ret;
 
-	if (!ts->fod_enabled && !ts->fod_pressed)
+	/* A real point now owns this press. Some firmware keeps returning
+	 * a stale gesture UP/slot 9 while the awake contact is in slot 0. */
+	if (ts->fod_area_active || (!ts->fod_enabled && !ts->fod_pressed))
 		return false;
 
 	ret = ft3683_read(ts, FT_REG_FOD_DATA, fod_buf, sizeof(fod_buf));
@@ -702,6 +715,27 @@ static bool ft3683_read_fod_awake_locked(struct ft3683 *ts)
 	return ts->fod_enabled && ts->nonui_mode != 2;
 }
 
+/*
+ * Native rothko optical sensor bounds: (505, 2339), 210 x 210 on
+ * the 1220 x 2712 panel. Normal point frames use scaled coordinates.
+ * A point can request a scan only while userspace has armed FOD.
+ * The secure fingerprint service still performs the entire match.
+ */
+static bool ft3683_in_fod_area(struct ft3683 *ts, u32 x, u32 y)
+{
+	u32 dx, dy;
+
+	if (!ts->factor || ts->coords[0] || ts->coords[1] ||
+	    ts->coords[2] + 1 != 1220 * ts->factor ||
+	    ts->coords[3] + 1 != 2712 * ts->factor)
+		return false;
+	x /= ts->factor;
+	y /= ts->factor;
+	dx = x > 610 ? x - 610 : 610 - x;
+	dy = y > 2444 ? y - 2444 : 2444 - y;
+	return dx * dx + dy * dy <= 105 * 105;
+}
+
 static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 {
 	struct input_dev *input = ts->input;
@@ -711,6 +745,8 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 	unsigned int step, base, records, i;
 	bool has_contact = false;
 	bool fod_slot_up = false;
+	bool area_held = ts->fod_area_active;
+	bool area_down = false;
 	unsigned int fingers = 0;
 
 	if (data[1] == 0xff && data[2] == 0xff &&
@@ -817,8 +853,28 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 		}
 		x = clamp(x, ts->coords[0], ts->coords[2]);
 		y = clamp(y, ts->coords[1], ts->coords[3]);
+		/* Accept a new single-finger DOWN, never a swipe into the icon.
+		 * A valid E1 event has priority. Once acquired, follow only
+		 * the original slot and end on departure, UP or a missing ID. */
+		if (ts->fod_enabled && ts->nonui_mode != 2 && !ts->suspended &&
+		    !ts->gesture_armed && !ts->pm_suspended && !ts->tui_active &&
+		    !ts->raw_enabled &&
+		    ((area_held && id == ts->fod_id) ||
+		     (!ts->fod_pressed && !ts->active_contacts &&
+		      is_power_of_2(contacts) && (!fod_down || ts->fod_id != id))) &&
+		    ft3683_in_fod_area(ts, x, y)) {
+			area_down = true;
+			fod_down = true;
+			ts->fod_id = id;
+			ts->fod_overlap = FT_FOD_OVERLAP_AREA;
+			if (!area_held) {
+				ts->fod_area_presses++;
+				dev_info_once(&ts->spi->dev, "awake FOD via active contact\n");
+			}
+		}
 		ft3683_edge_start(ts, contacts, x, &y, fod_down);
-		if (ts->fod_overlap == FT_FOD_OVERLAP_AREA &&
+		if ((!area_held || area_down) &&
+		    ts->fod_overlap == FT_FOD_OVERLAP_AREA &&
 		    (ts->fod_id == FT_FOD_ID_INVALID || id == ts->fod_id)) {
 			width_major = FT_FOD_OVERLAP_AREA;
 			width_minor = FT_FOD_OVERLAP_AREA;
@@ -840,8 +896,12 @@ static int ft3683_report(struct ft3683 *ts, const u8 *data, bool fod_down)
 	}
 	/* DROP_UNUSED retires missing slots even without an explicit UP.
 	 * A different active finger must not keep the old FOD key down. */
-	if (ts->fod_id < ts->max_points && !(contacts & BIT(ts->fod_id)))
+	if (area_down)
+		fod_slot_up = false;
+	else if (area_held ||
+		 (ts->fod_id < ts->max_points && !(contacts & BIT(ts->fod_id))))
 		fod_slot_up = true;
+	ts->fod_area_active = area_down;
 	ts->active_contacts = contacts;
 	if (!contacts)
 		ts->edge_tracking = false;
@@ -1058,6 +1118,19 @@ static ssize_t firmware_version_show(struct device *dev,
 	return ret ? ret : sysfs_emit(buf, "%02x\n", version);
 }
 static DEVICE_ATTR_RO(firmware_version);
+
+static ssize_t fod_area_presses_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct ft3683 *ts = dev_get_drvdata(dev);
+	u32 count;
+
+	mutex_lock(&ts->lock);
+	count = ts->fod_area_presses;
+	mutex_unlock(&ts->lock);
+	return sysfs_emit(buf, "%u\n", count);
+}
+static DEVICE_ATTR_RO(fod_area_presses);
 
 static ssize_t edge_start_filter_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
@@ -1826,6 +1899,7 @@ static DEVICE_ATTR_WO(force_upgrade);
 static struct attribute *ft3683_attrs[] = {
 	&dev_attr_firmware_version.attr,
 	&dev_attr_edge_start_filter.attr,
+	&dev_attr_fod_area_presses.attr,
 	&dev_attr_upgrade_bin.attr,
 	&dev_attr_force_upgrade.attr,
 	NULL,

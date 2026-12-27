@@ -10,7 +10,7 @@
 - memcomp 来源：`Kinaxie/memcomp` 6.18.39 单 squash 补丁（130 文件 = 104 新增 + 26 修改，195 hunks）
 - 31 个 v53 基准源文件的 git blob SHA 已通过 GitHub API 逐一核对（31/31 OK）
 
-> 0007 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
+> 0008 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
 
 ## 目录结构
 
@@ -19,11 +19,11 @@ k70u-memcomp/rothko-6.18.66-v53/
 ├── overlay/                 130 个 memcomp 文件 + 修改后的 rothko_gki.fragment（完整文件，直接覆盖 common/）
 ├── bugfix/
 │   ├── overlay/             v53 设备修复（完整文件，memcomp 之后覆盖 common/）
-│   └── manifest.tsv         bugfix 基线清单（4 个 modify）
+│   └── manifest.tsv         bugfix 基线清单（6 个 modify）
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
-│   └── 0007-rothko-v53-touch-usb.patch                   设备修正，直接应用于 v53
+│   └── 0008-rothko-v53-usb-fod-cit.patch                   设备修正，直接应用于 v53
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -34,28 +34,24 @@ k70u-memcomp/rothko-6.18.66-v53/
 └── README.md
 ```
 
-## 0007 设备修正
+## 0008 设备修正
 
-0007 按 v53 原始文件生成，取代 0003 到 0006，旧版本保留在 Git 历史中。两种应用方式均使用同一组四个设备文件。请从干净的 v53 开始，避免在旧补丁上叠加。
+从干净的 v53 应用本包。补丁版和覆盖版包含相同的六个设备文件，已整合此前的触摸恢复与 USB 角色处理。0008 仍需实机验证。
 
 ### USB 与充电
 
-- 沿用板级设备树的 `mediatek,bypss-typec-sink` 设置。通过 `primary_chg` 的实际 BC1.2 分类选择 USB 数据角色，移除对固定 `TYPE=USB` 的推断。已建立的 PD 连接优先使用对端的 USB 通信能力。
-- 在新接入的前 500 ms 内暂缓启用设备数据角色，给 PD 识别留出时间。若后续确认是纯充电器，撤销暂定的数据角色。保留主机、拔线及数据角色切换处理。
-- 恢复原始 MT6375 驱动，使用 `/sys/class/power_supply/primary_chg/usb_type` 和 `/sys/class/power_supply/usb/real_type` 观察分类。保留所有充电电流、快充退出、温控及安全联锁条件。硬件若持续把充电器识别为 SDP，软件仍按数据口处理。
-- 用原装充电器重点复测高电量段，并用电脑分别验证 USB 数据、ADB、拔插与 OTG。是否能正常越过 95% 仍需实测。
+- 原装适配器可能先报 SDP，经过 VBUS 复位后才完成 PD 协商。只对未确认的 SDP 等待最多 2700 ms。确认的 CDP 和具备通信能力的 PD 对端可直接启用数据。真实电脑、文件传输和 OTG 需要分别测试。
+- USB 端口的 type 和 usb_type 随主充电芯片更新。已确认的 PD_DCP 在 real_type 上报 USB_DCP，PD 协商与认证仍通过 pd_type、pd_authentication 和 quick_charge_type 独立反映。保留物理连接状态、充电电流、温度和高电量安全条件。注意复测 95% 以后的充电曲线。
 
-### FT3683 侧滑
+### 亮屏与息屏指纹
 
-取消 0006 的并发触点等待。手势区域单指起步时，前 32 ms 且两个方向位移均小于 4 像素时，暂时保持纵向占优的小幅移动的起点 Y。首次水平位移占优、离开窗口或多指触摸即退出。保留真实横坐标，游戏模式、指纹和原始数据模式绕过处理。针对本机竖屏手势区域，横屏边缘操作需要复测。
+- 对 1220 × 2712 的 rothko 面板，在系统启用指纹、亮屏并收到真实单指起始触点时，若硬件指纹事件缺失或槽号不匹配，在圆形指纹区域内补报触摸。离开、抬手、槽位消失或关闭识别时结束。识别与验证仍由原有指纹服务执行。fod_area_presses 为只读累计次数。
+- 保留 0007 的唤醒中断补处理、触点交接和超时恢复。测试息屏连续解锁、亮屏解锁、应用验证及多指同时触摸。
 
-`/sys/bus/spi/devices/spi6.0/edge_start_filter` 默认为 1。向该节点写入 0 可关闭，写入 1 可恢复。切换后用下一次手势比较。开关不会修改固件，重启后恢复默认值。
+### 侧滑与 CIT
 
-### 息屏指纹
-
-保留唤醒时的写优先退出及 `touch_finger_status` 节点。恢复 SPI 后先处理等待中的唤醒事件。追踪手势槽与真实触点的交接，处理没有单独抬起包的情况。若 500 ms 内未收到正常触摸帧，释放残留手势槽并复查控制器状态。连续两次读取失败或仍处于手势模式时进行一次恢复。再次息屏设置手势遇到 CRC 错误时允许一次复位重试。
-
-建议测试连续息屏解锁、解锁后立刻触摸其他位置、快速息屏重试、始终按住不松手、双指同时按下与游戏模式。记录是否出现 `releasing stale FOD gesture slot`、`FOD exit still unresponsive` 或 `gesture CRC failure`。
+- 仅在两侧最外 32 像素内把起步小抖动窗口从 4 像素调至 6 像素，时间仍限 32 ms。保留 edge_start_filter 开关和游戏、多指、指纹绕过逻辑。
+- 将 /sys/nfc 链接到芯片实际挂载的 I²C 设备，在该设备注册只读 chip_name。保留 misc 节点，复用厂商已有的 sysfs_chip_name 标记。CIT 可据此选择 THN31 的查询流程。内核不提供或猜测 eSE 可用容量。
 
 ## 配置改动（`arch/arm64/configs/rothko_gki.fragment`）
 
@@ -164,19 +160,19 @@ bash apply.sh --patch /path/to/workspace/common
 
 `apply.sh` 会：
 
-1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 4 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
+1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 6 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
 2. 将原文件备份到 `<common>/.memcomp_backup/`（只备份一次）；
 3. 把 `overlay/` 的 130 个文件 + fragment 复制到 `common/`；
-4. 再把 `bugfix/overlay/` 的 4 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
+4. 再把 `bugfix/overlay/` 的 6 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
 
 回滚：
 
 ```bash
 bash revert.sh /path/to/workspace/common
-# 恢复备份的 26+fragment+4 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
+# 恢复备份的 26+fragment+6 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0007-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0008-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 

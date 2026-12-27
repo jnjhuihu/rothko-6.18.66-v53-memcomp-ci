@@ -292,6 +292,7 @@ static void mtk_usb_extcon_set_role(struct mtk_extcon_info *extcon, enum usb_rol
 
 enum mtk_usb_psy_class {
 	MTK_USB_PSY_UNKNOWN = 0,
+	MTK_USB_PSY_PROVISIONAL_SDP,
 	MTK_USB_PSY_DATA_HOST,
 	MTK_USB_PSY_CHARGER_ONLY,
 };
@@ -299,11 +300,12 @@ enum mtk_usb_psy_class {
 #define MTK_USB_PSY_MAX_RETRIES	25
 
 /*
- * The board's "usb" supply has a fixed TYPE=USB even for wall power.
- * Only primary_chg reports the actual BC1.2 result on the stock ABI.
+ * Use the primary BC1.2 result while the USB class mirrors it.
  * A negotiated PD partner's USB communications bit takes precedence.
  */
-#define MTK_USB_SINK_SETTLE_MS	500
+/* A Xiaomi adapter can reset VBUS after SDP, then finish PD at 1.53 s.
+ * A real non-PD PC finished Type-C fallback at 2.47 s on this board. */
+#define MTK_USB_SINK_SETTLE_MS	2700
 
 static enum mtk_usb_psy_class mtk_usb_psy_classify(struct tcpc_device *tcpc)
 {
@@ -328,6 +330,8 @@ static enum mtk_usb_psy_class mtk_usb_psy_classify(struct tcpc_device *tcpc)
 	    !power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &type)) {
 		switch (type.intval) {
 		case POWER_SUPPLY_USB_TYPE_SDP:
+			cls = MTK_USB_PSY_PROVISIONAL_SDP;
+			break;
 		case POWER_SUPPLY_USB_TYPE_CDP:
 			cls = MTK_USB_PSY_DATA_HOST;
 			break;
@@ -372,14 +376,14 @@ static void mtk_usb_extcon_psy_detector(struct work_struct *work)
 			extcon->psy_retry++;
 			delay = msecs_to_jiffies(100);
 		}
-	} else if (cls == MTK_USB_PSY_DATA_HOST && cur == USB_ROLE_NONE &&
+	} else if (cls == MTK_USB_PSY_PROVISIONAL_SDP && cur == USB_ROLE_NONE &&
 		   time_before(now, extcon->data_after)) {
 		/* Let a late PD classification supersede provisional SDP
 		 * before asserting the gadget pull-up. Never delay detach. */
 		delay = extcon->data_after - now;
 	} else {
 		extcon->psy_retry = 0;
-		next = cls == MTK_USB_PSY_DATA_HOST ? USB_ROLE_DEVICE : USB_ROLE_NONE;
+		next = cls == MTK_USB_PSY_CHARGER_ONLY ? USB_ROLE_NONE : USB_ROLE_DEVICE;
 		if (next != cur) {
 			/* Correct an earlier data role if a charger wins later. */
 			extcon->pending_role = next;
@@ -467,7 +471,7 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
 		    (noti->pd_state.connected == PD_CONNECT_PE_READY_SNK ||
 		     noti->pd_state.connected == PD_CONNECT_PE_READY_SNK_PD30 ||
 		     noti->pd_state.connected == PD_CONNECT_PE_READY_SNK_APDO))
-			queue_delayed_work(extcon->extcon_wq, &extcon->wq_psy, 0);
+			mod_delayed_work(extcon->extcon_wq, &extcon->wq_psy, 0);
 		break;
 	case TCP_NOTIFY_DR_SWAP:
 		dev_info(extcon->dev, "TCPC dr_swap new_role=%u",
@@ -538,6 +542,8 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	extcon->role_synced = false;
 	INIT_WORK(&extcon->wq_role, mtk_usb_extcon_apply_role_work);
 	INIT_DELAYED_WORK(&extcon->wq_psy, mtk_usb_extcon_psy_detector);
+	/* Also cover an already attached charger during boot. */
+	extcon->data_after = jiffies + msecs_to_jiffies(MTK_USB_SINK_SETTLE_MS);
 
 	extcon->edev = devm_extcon_dev_allocate(dev, usb_extcon_cable);
 	if (IS_ERR(extcon->edev))
