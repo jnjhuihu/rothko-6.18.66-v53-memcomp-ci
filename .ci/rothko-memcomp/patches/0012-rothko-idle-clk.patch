@@ -1350,7 +1350,6 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..21f5ad7b4c5e4acf599ebadc0cdb25f0
 +#include <linux/bitmap.h>
 +#include <linux/compat.h>
 +#include <linux/sched.h>
-+#include <linux/vmstat.h>
 +#include <linux/sizes.h>
  #include <linux/build_bug.h>
 -#include <linux/errno.h>

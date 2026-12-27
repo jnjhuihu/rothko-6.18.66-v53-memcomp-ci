@@ -143,6 +143,6 @@ baa11c540956c642066e65034ae11429adc17969d8fd2bae73188215f9595fec  overlay/mm/vms
 9ffbeb336d3d24609b999679102cdc5ba00facdbab836140c461bee1be042b9c  patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch
 eb40a8c7036414fbc7a957d17da53c0e59f930aa6057b35f618fc859a9640919  patches/0002-config-memcomp-rothko_gki.fragment.patch
 1fc0f5d0a766d765dbf3b3258efc70dbc14b75bc6941aef9f46ab54902d5ea5f  patches/0011-rothko-v53-hw-done-soc-usb-fod-cit.patch
-e936f847b45551a3921d5c81996262991f89900ebb2e839bc9355552ba002093  patches/0012-rothko-idle-clk.patch
+a605ba9a0ef521ea456ed3647a93b94881918b23756715675af447ab7b5c1002  patches/0012-rothko-idle-clk.patch
 6b9e5cccac1a5b3bd44fa311eaf2d42573f49347ead5b8d98d34c7b3d74fd99a  platform-base.sha256
 8be450705af45fc4869d6870d8a82af730b74842bc571ea45ab92e343e0bb7df  platform.sha256
