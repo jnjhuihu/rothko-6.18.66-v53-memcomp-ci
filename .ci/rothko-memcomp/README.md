@@ -10,7 +10,7 @@
 - memcomp 来源：`Kinaxie/memcomp` 6.18.39 单 squash 补丁（130 文件 = 104 新增 + 26 修改，195 hunks）
 - 31 个 v53 基准源文件的 git blob SHA 已通过 GitHub API 逐一核对（31/31 OK）
 
-> 0010 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
+> 0011 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
 
 ## 目录结构
 
@@ -23,7 +23,7 @@ k70u-memcomp/rothko-6.18.66-v53/
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
-│   └── 0010-rothko-v53-soc-usb-fod-cit.patch                   设备修正，直接应用于 v53
+│   └── 0011-rothko-v53-hw-done-soc-usb-fod-cit.patch                   设备修正，直接应用于 v53
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -34,15 +34,21 @@ k70u-memcomp/rothko-6.18.66-v53/
 └── README.md
 ```
 
-## 0010 设备修正
+## 0011 设备修正
 
-从干净的 v53 应用本包。补丁版和覆盖版包含相同的九个设备文件，已整合此前的触摸恢复与 USB 角色处理。0010 保留 0009 的 PD 协议上报，增加按电量计读数停充的自定义策略。
+从干净的 v53 应用本包。补丁版和覆盖版包含相同的九个设备文件，已整合此前的触摸恢复与 USB 角色处理。0011 保留 0010 的按电量计读数停充，增加 MT6375 硬件 DONE 优先。
 
-### 0010 满电停充
+### 0010 满电停充（已并入 0011）
 
 - 在开启 CONFIG_ROTHKO_SC858X 的 rothko 上，使用 bms 的校准电量。连续读到 100% 且间隔至少 10 秒，停止向电池充电。99% 时维持停充。连续读到 98% 或更低且间隔至少 10 秒，解除限制，后续是否充电由原有策略决定。拔线清除本次状态。采样失败取消本次计时，已停充时不因读取失败解除限制。
 - 保留系统供电、温控、恒压、硬件终止及 PPS 退出保护。校准电量可能提前达到 100%，此策略可能减少尾充容量。以上阈值为本项目设定。仅硬件 DONE 对应 Full，主动停充可显示 Not charging。输入端仍可能为系统供电。
 - 实机验收需观察电池电流、主充启用位和两路充电泵状态。内核日志中的 SOC limit: hold=1 表示已请求停充，若出现 cannot verify charge stop，先拔线并保留日志。编译通过仅能确认软件构建成功。
+
+### 0011 硬件 DONE 优先
+
+- 在开启 CONFIG_ROTHKO_SC858X 的 rothko 上，先读取 MT6375 的硬件 CHG_STAT_DONE。硬件报告 FULL 时立即停充，跳过电量计 10 秒确认。若硬件尚未 DONE，则使用 bms 校准电量。连续读到 100% 且间隔至少 10 秒，停止向电池充电。99% 时维持停充。连续读到 98% 或更低且间隔至少 10 秒，解除限制，后续是否充电由原有策略决定。拔线清除本次状态。采样失败取消本次计时，已停充时不因读取失败解除限制。
+- 保留系统供电、温控、恒压、硬件终止及 PPS 退出保护。校准电量可能提前达到 100%，此策略可能减少尾充容量。以上阈值为本项目设定。仅硬件 DONE 对应 Full，主动停充可显示 Not charging。输入端仍可能为系统供电。
+- 实机验收需观察电池电流、主充启用位和两路充电泵状态。内核日志中的 SOC limit: hold=1 表示已请求停充，hw_done=1 表示由 MT6375 硬件 DONE 触发。若出现 cannot verify charge stop，先拔线并保留日志。编译通过仅能确认软件构建成功。
 
 ### USB 与充电
 
@@ -178,7 +184,7 @@ bash revert.sh /path/to/workspace/common
 # 恢复备份的 26+fragment+6 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0010-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0011-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 
@@ -217,7 +223,7 @@ tools/bazel run --config=fast --jobs=8 --lto=none \
 4. 运行 `apply.sh` 应用 memcomp（默认 overlay；`apply_mode=patch` 时先试 `git apply`，失败回退 overlay）；
 5. 下载 7 个闭源 `.bin`（来自 `woaphone/android_vendor_xiaomi_rothko` 的 `proprietary/vendor/firmware/`，pin commit `c622ed2b`）并校验 11 个文件 SHA-256；
 6. 执行 v53 README 的 `tools/bazel run --config=fast --jobs=8 --lto=none --override_module=gbl=... --defconfig_fragment=... //common:rothko_dist`；
-7. 核对镜像 SHA256SUMS、0010 停充标记与生效配置。单独提供含 `Image.lz4`、校验值、版本信息的小包。完整包包含 `dist-6.18.66-v53-memcomp/` 全部产物（Image、modules、boot/vendor_boot 相关文件等）+ `kleaf-build.log` + `config.effective` + `config-check.log`。
+7. 核对镜像 SHA256SUMS、0011 停充标记与生效配置。对外只提供含 `Image.lz4`、校验值、版本信息的小包。完整构建目录只在 runner 临时保留，不上传。
 
 触发：push 到默认分支自动触发，或在 Actions 页 `workflow_dispatch`。可调输入：`runner`（默认 `ubuntu-latest`，可填更大 runner 或 `self-hosted`）、`defconfigs`、`lto`、`jobs`、`manifest_branch`、`manifest_file`、`repo_mirror`、`repo_ref`、`apply_mode`、`fetch_firmware`、`clean_disk`。
 

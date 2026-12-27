@@ -3342,8 +3342,8 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 	struct mt6375_chg_data *ddata;
 	struct power_supply *bms;
 	union power_supply_propval val;
-	bool was_held, held;
-	int soc = -1, ret = 0;
+	bool was_held, held, hw_done = false;
+	int soc = -1, ret = 0, hw_status = -1;
 	unsigned int enabled;
 
 	if (!chgdev || chgdev->ops != &mt6375_chg_ops)
@@ -3352,6 +3352,14 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 
 	/* No supply callbacks beneath pps_lock. Ignore UI test overrides. */
 	if (online) {
+		/* Hardware termination is authoritative. CHG_STAT_DONE is exposed
+		 * through the MT6375 power-supply status path. */
+		if (ddata->psy &&
+		    !power_supply_get_property(ddata->psy,
+						POWER_SUPPLY_PROP_STATUS, &val)) {
+			hw_status = val.intval;
+			hw_done = hw_status == POWER_SUPPLY_STATUS_FULL;
+		}
 		bms = power_supply_get_by_name("bms");
 		if (!IS_ERR_OR_NULL(bms)) {
 			if (!power_supply_get_property(bms, POWER_SUPPLY_PROP_CAPACITY, &val))
@@ -3362,9 +3370,15 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 
 	mutex_lock(&ddata->pps_lock);
 	was_held = ddata->soc_hold;
-	if (online)
-		rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
-	else {
+	if (online) {
+		if (hw_done) {
+			/* Hardware DONE skips the SOC debounce and keeps the hold. */
+			ddata->soc_pending = false;
+			ddata->soc_hold = true;
+		} else {
+			rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
+		}
+	} else {
 		ddata->soc_pending = false;
 		ddata->soc_hold = false;
 	}
@@ -3388,8 +3402,9 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 	if (ret)
 		dev_err_ratelimited(ddata->dev, "SOC limit: cannot verify charge stop: %d\n", ret);
 	if (held != was_held) {
-		dev_info(ddata->dev, "SOC limit: hold=%d capacity=%d online=%d\n",
-			 held, soc, online);
+		dev_info(ddata->dev,
+			 "SOC limit: hold=%d capacity=%d online=%d hw_done=%d hw_status=%d\n",
+			 held, soc, online, hw_done, hw_status);
 		power_supply_changed(ddata->psy);
 	}
 	return held;

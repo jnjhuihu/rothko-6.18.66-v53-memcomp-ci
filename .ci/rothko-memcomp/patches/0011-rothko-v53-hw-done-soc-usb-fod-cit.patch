@@ -942,7 +942,7 @@ index 6017ef3..ce70a58 100644
  		dev_warn(dev, "failed to link /sys/nfc: %d\n", ret);
  	else
 diff --git a/drivers/power/supply/mt6375-charger.c b/drivers/power/supply/mt6375-charger.c
-index ec31ee7..b26145f 100644
+index ec31ee7..b237b85 100644
 --- a/drivers/power/supply/mt6375-charger.c
 +++ b/drivers/power/supply/mt6375-charger.c
 @@ -321,6 +321,9 @@ struct mt6375_chg_data {
@@ -1055,7 +1055,7 @@ index ec31ee7..b26145f 100644
  		power_supply_changed(ddata->usb_psy);
  		if (ddata->ac_psy)
  			power_supply_changed(ddata->ac_psy);
-@@ -3253,6 +3310,91 @@ static const struct charger_ops mt6375_chg_ops = {
+@@ -3253,6 +3310,106 @@ static const struct charger_ops mt6375_chg_ops = {
  };
  
  #ifdef CONFIG_ROTHKO_SC858X
@@ -1091,8 +1091,8 @@ index ec31ee7..b26145f 100644
 +	struct mt6375_chg_data *ddata;
 +	struct power_supply *bms;
 +	union power_supply_propval val;
-+	bool was_held, held;
-+	int soc = -1, ret = 0;
++	bool was_held, held, hw_done = false;
++	int soc = -1, ret = 0, hw_status = -1;
 +	unsigned int enabled;
 +
 +	if (!chgdev || chgdev->ops != &mt6375_chg_ops)
@@ -1101,6 +1101,14 @@ index ec31ee7..b26145f 100644
 +
 +	/* No supply callbacks beneath pps_lock. Ignore UI test overrides. */
 +	if (online) {
++		/* Hardware termination is authoritative. CHG_STAT_DONE is exposed
++		 * through the MT6375 power-supply status path. */
++		if (ddata->psy &&
++		    !power_supply_get_property(ddata->psy,
++						POWER_SUPPLY_PROP_STATUS, &val)) {
++			hw_status = val.intval;
++			hw_done = hw_status == POWER_SUPPLY_STATUS_FULL;
++		}
 +		bms = power_supply_get_by_name("bms");
 +		if (!IS_ERR_OR_NULL(bms)) {
 +			if (!power_supply_get_property(bms, POWER_SUPPLY_PROP_CAPACITY, &val))
@@ -1111,9 +1119,15 @@ index ec31ee7..b26145f 100644
 +
 +	mutex_lock(&ddata->pps_lock);
 +	was_held = ddata->soc_hold;
-+	if (online)
-+		rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
-+	else {
++	if (online) {
++		if (hw_done) {
++			/* Hardware DONE skips the SOC debounce and keeps the hold. */
++			ddata->soc_pending = false;
++			ddata->soc_hold = true;
++		} else {
++			rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
++		}
++	} else {
 +		ddata->soc_pending = false;
 +		ddata->soc_hold = false;
 +	}
@@ -1137,8 +1151,9 @@ index ec31ee7..b26145f 100644
 +	if (ret)
 +		dev_err_ratelimited(ddata->dev, "SOC limit: cannot verify charge stop: %d\n", ret);
 +	if (held != was_held) {
-+		dev_info(ddata->dev, "SOC limit: hold=%d capacity=%d online=%d\n",
-+			 held, soc, online);
++		dev_info(ddata->dev,
++			 "SOC limit: hold=%d capacity=%d online=%d hw_done=%d hw_status=%d\n",
++			 held, soc, online, hw_done, hw_status);
 +		power_supply_changed(ddata->psy);
 +	}
 +	return held;
@@ -1147,7 +1162,7 @@ index ec31ee7..b26145f 100644
  int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck)
  {
  	const unsigned int mask = BIT(0) | BIT(1);
-@@ -3930,14 +4072,6 @@ static int mt6375_chg_get_iio_adc(struct mt6375_chg_data *ddata)
+@@ -3930,14 +4087,6 @@ static int mt6375_chg_get_iio_adc(struct mt6375_chg_data *ddata)
  	return 0;
  }
  
@@ -1162,7 +1177,7 @@ index ec31ee7..b26145f 100644
  static int rothko_ac_get_property(struct power_supply *psy,
  				  enum power_supply_property property,
  				  union power_supply_propval *val)
-@@ -3968,6 +4102,7 @@ static const struct power_supply_desc rothko_ac_desc = {
+@@ -3968,6 +4117,7 @@ static const struct power_supply_desc rothko_ac_desc = {
  };
  
  static const enum power_supply_property rothko_usb_properties[] = {
@@ -1170,7 +1185,7 @@ index ec31ee7..b26145f 100644
  	POWER_SUPPLY_PROP_ONLINE,
  	POWER_SUPPLY_PROP_PRESENT,
  	POWER_SUPPLY_PROP_CURRENT_MAX,
-@@ -3993,6 +4128,9 @@ static int rothko_usb_get_property(struct power_supply *psy,
+@@ -3993,6 +4143,9 @@ static int rothko_usb_get_property(struct power_supply *psy,
  	case POWER_SUPPLY_PROP_PRESENT:
  		val->intval = attach != ATTACH_TYPE_NONE;
  		return 0;
@@ -1180,7 +1195,7 @@ index ec31ee7..b26145f 100644
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		/* Only report the known USB data-port limits, not a PD estimate. */
-@@ -4030,6 +4168,11 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
+@@ -4030,6 +4183,11 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
  
  	if (attach == ATTACH_TYPE_NONE)
  		return sysfs_emit(buf, "Unknown\n");
@@ -1192,7 +1207,7 @@ index ec31ee7..b26145f 100644
  	if (attach >= ATTACH_TYPE_PD && attach < ATTACH_TYPE_MAX)
  		return sysfs_emit(buf, "USB_PD\n");
  	if (type < 0 || type >= ARRAY_SIZE(types))
-@@ -4740,6 +4883,7 @@ static const struct power_supply_desc rothko_usb_desc = {
+@@ -4740,6 +4898,7 @@ static const struct power_supply_desc rothko_usb_desc = {
  	.name = "usb",
  	.type = POWER_SUPPLY_TYPE_USB,
  	.properties = rothko_usb_properties,
@@ -1200,7 +1215,7 @@ index ec31ee7..b26145f 100644
  	.num_properties = ARRAY_SIZE(rothko_usb_properties),
  	.get_property = rothko_usb_get_property,
  	.external_power_changed = power_supply_changed,
-@@ -4773,7 +4917,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+@@ -4773,7 +4932,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
  		};
  		struct power_supply *usb;
  
@@ -1210,7 +1225,7 @@ index ec31ee7..b26145f 100644
  		if (IS_ERR(usb)) {
  			dev_warn(ddata->dev, "Failed to register USB power supply: %pe\n", usb);
  		} else {
-@@ -4786,6 +4931,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+@@ -4786,6 +4946,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
  			mutex_lock(&ddata->attach_lock);
  			ddata->ac_psy = IS_ERR(ac) ? NULL : ac;
  			ddata->usb_psy = usb;
