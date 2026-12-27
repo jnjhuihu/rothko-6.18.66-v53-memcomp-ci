@@ -8,9 +8,19 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 K="${1:?usage: bash revert.sh /path/to/common}"
 K="$(cd "$K" && pwd)"
+# Never let git apply resolve paths against a parent checkout.
+export GIT_CEILING_DIRECTORIES="$(dirname "$K")"
 BK="$K/.memcomp_backup"
 
 [ -d "$BK" ] || { echo "!! backup dir $BK not found; cannot revert" >&2; exit 1; }
+
+if [ -e "$BK/platform-version" ]; then
+	[ "$(cat "$BK/platform-version")" = 0012 ] || { echo "Unknown platform version" >&2; exit 1; }
+	PLATFORM="$HERE/patches/0012-rothko-idle-clk.patch"
+	git -C "$K" apply -R --check "$PLATFORM"
+	git -C "$K" apply -R "$PLATFORM"
+	rm -f "$BK/platform-version"
+fi
 
 restore_from() {
 	local man="$1"

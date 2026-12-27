@@ -14,7 +14,7 @@
 # Overlay mode backs up the 26 modified files and the config fragment to
 # <common>/.memcomp_backup/ before copying the 130 memcomp files + fragment.
 # After the memcomp overlay the bugfix stage (bugfix/manifest.tsv) applies the
-# rothko v53 device fixes (USB role and port class, touch, NFC identity, SOC limit, SOC limit).  Revert
+# rothko v53 device fixes (USB role and port class, touch, NFC identity, SOC limit).  Revert
 # with: bash revert.sh /path/to/common
 set -euo pipefail
 
@@ -29,6 +29,8 @@ K="${1:?usage: bash apply.sh [--patch|--check] /path/to/common}"
 K="$(cd "$K" && pwd)"
 OV="$HERE/overlay"
 BV="$HERE/bugfix/overlay"
+# Never let git apply resolve paths against a parent checkout.
+export GIT_CEILING_DIRECTORIES="$(dirname "$K")"
 BK="$K/.memcomp_backup"
 FRAGMENT="arch/arm64/configs/rothko_gki.fragment"
 
@@ -37,6 +39,9 @@ FRAGMENT="arch/arm64/configs/rothko_gki.fragment"
 	exit 1
 }
 [ -f "$OV/$FRAGMENT" ] || { echo "!! overlay incomplete: $OV/$FRAGMENT missing" >&2; exit 1; }
+
+PLATFORM="$HERE/patches/0012-rothko-idle-clk.patch"
+command -v git >/dev/null 2>&1 || { echo "!! git required for MT6989 patch" >&2; exit 1; }
 
 # --- baseline sanity checks (do not abort on unrelated local commits) ---
 python3 - "$K" "$HERE" <<'PY'
@@ -70,6 +75,14 @@ for r in by_kind.get('new', []):
     rel = r[0]
     if os.path.exists(os.path.join(K, rel)):
         bad.append('already exists: ' + rel)
+with open(os.path.join(HERE, 'platform-base.sha256'), encoding='utf-8') as manifest:
+    for line in manifest:
+        digest, rel = line.rstrip().split('  ', 1)
+        source = os.path.join(K, rel)
+        if not os.path.isfile(source) or hashlib.sha256(open(source, 'rb').read()).hexdigest() != digest:
+            bad.append('unexpected platform source: ' + rel)
+if os.path.lexists(os.path.join(K, 'drivers/clk/mediatek/clk-mt6989-bringup.c')):
+    bad.append('bringup driver already present')
 if bad:
     print('!! target tree does not match the expected v53 baseline:', file=sys.stderr)
     for b in bad[:20]:
@@ -87,8 +100,8 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
 		"$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch"
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch"
 		"$HERE/patches/0011-rothko-v53-hw-done-soc-usb-fod-cit.patch"
+		"$PLATFORM"
 	)
-	command -v git >/dev/null 2>&1 || { echo "!! git not found; use overlay mode" >&2; exit 1; }
 	git -C "$K" apply --check "${patches[@]}"
 	echo "git apply --check OK"
 	if [ "$MODE" = "check" ]; then
@@ -96,10 +109,12 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
 		exit 0
 	fi
 	git -C "$K" apply "${patches[@]}"
-	echo "Patches applied. Revert using git apply -R with the same patch list."
+	echo "Patches applied. To revert, run GIT_CEILING_DIRECTORIES=$(dirname $PWD) git apply -R with the same patch list in common/."
 	exit 0
 fi
 
+# The platform patch is independent of every overlay path. Preflight first.
+git -C "$K" apply --check "$PLATFORM"
 # --- overlay mode: back up originals once (keep the true original) ---
 mkdir -p "$BK"
 while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
@@ -131,8 +146,11 @@ while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
 done < <(tail -n +2 "$HERE/bugfix/manifest.tsv")
 
 echo
+git -C "$K" apply "$PLATFORM"
+printf '%s\n' 0012 > "$BK/platform-version"
+echo "Applied 0012 MT6989 power, display, FPSGO and IORap2"
 echo "Applied memcomp overlay (104 new + 26 modified + $FRAGMENT)"
-echo "  + bugfix stage ($bf_count files: USB role/class, FT3683 edge/FOD, THN31 chip name, SOC limit, SOC limit)."
+echo "  + bugfix stage ($bf_count files: USB role/class, FT3683 edge/FOD, THN31 chip name, SOC limit)."
 echo "Originals are in $BK; revert with: bash \"$HERE/revert.sh\" \"$K\""
 echo "Next: build //common:rothko_dist (see README.md / .github workflow), then verify on device:"
 echo "  cat /sys/kernel/mm/memcomp/compressor"

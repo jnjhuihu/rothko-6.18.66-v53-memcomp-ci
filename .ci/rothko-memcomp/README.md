@@ -36,7 +36,7 @@ k70u-memcomp/rothko-6.18.66-v53/
 
 ## 0011 设备修正
 
-从干净的 v53 应用本包。补丁版和覆盖版包含相同的九个设备文件，已整合此前的触摸恢复与 USB 角色处理。0011 保留 0010 的按电量计读数停充，增加 MT6375 硬件 DONE 优先。
+从干净的 v53 应用本包。补丁版和覆盖版包含相同的九个设备文件，已整合此前的触摸恢复与 USB 角色处理。0011 保留 0010 的按电量计读数停充，增加 MT6375 硬件 DONE 优先。0012 去掉全局 `clk_ignore_unused`，允许空闲时钟正常关闭。
 
 ### 0010 满电停充（已并入 0011）
 
@@ -49,6 +49,10 @@ k70u-memcomp/rothko-6.18.66-v53/
 - 在开启 CONFIG_ROTHKO_SC858X 的 rothko 上，先读取 MT6375 的硬件 CHG_STAT_DONE。硬件报告 FULL 时立即停充，跳过电量计 10 秒确认。若硬件尚未 DONE，则使用 bms 校准电量。连续读到 100% 且间隔至少 10 秒，停止向电池充电。99% 时维持停充。连续读到 98% 或更低且间隔至少 10 秒，解除限制，后续是否充电由原有策略决定。拔线清除本次状态。采样失败取消本次计时，已停充时不因读取失败解除限制。
 - 保留系统供电、温控、恒压、硬件终止及 PPS 退出保护。校准电量可能提前达到 100%，此策略可能减少尾充容量。以上阈值为本项目设定。仅硬件 DONE 对应 Full，主动停充可显示 Not charging。输入端仍可能为系统供电。
 - 实机验收需观察电池电流、主充启用位和两路充电泵状态。内核日志中的 SOC limit: hold=1 表示已请求停充，hw_done=1 表示由 MT6375 硬件 DONE 触发。若出现 cannot verify charge stop，先拔线并保留日志。编译通过仅能确认软件构建成功。
+
+### 0012 低风险功耗优化
+
+- 移除 `CONFIG_CMDLINE` 中的全局 `clk_ignore_unused`。这样无消费者的时钟可以进入闲置关闭状态，目标是降低待机功耗。这个改动不放宽温控，也不改变 CPU/GPU 最高频率。
 
 ### USB 与充电
 
@@ -184,7 +188,7 @@ bash revert.sh /path/to/workspace/common
 # 恢复备份的 26+fragment+6 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0011-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0012-... patches/0011-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 

@@ -9,7 +9,7 @@
 # It clones woaphone/android_kernel_xiaomi_rothko at the pinned v53 commit,
 # syncs the official android17-6.18-lts Kleaf workspace, replaces common/
 # with the v53 tree, applies memcomp, fetches the 11 CONFIG_EXTRA_FIRMWARE
-# files, builds //common:rothko_dist and uploads dist + logs as artifacts.
+# files, builds //common:rothko_dist and publishes the verified Image.lz4 bundle.
 name: rothko 6.18.66-v53 + memcomp -> Kleaf build
 
 on:
@@ -270,6 +270,7 @@ jobs:
           if [ -d "$K" ]; then mv -T -- "$K" "$SRC.ack"; fi
           mv -T -- "$SRC" "$K"
           rm -rf -- "$SRC.ack"
+          (cd "$DELIVERY" && sha256sum -c --quiet manifest.sha256)
           if [ "$APPLY_MODE" = "patch" ]; then
             bash "$DELIVERY/apply.sh" --patch "$K" || {
               echo "!! git apply failed; falling back to overlay copy"
@@ -278,6 +279,7 @@ jobs:
           else
             bash "$DELIVERY/apply.sh" "$K"
           fi
+          (cd "$K" && sha256sum -c --quiet "$DELIVERY/platform.sha256")
           df -h /
 
       - name: Fetch extra firmware inputs
@@ -392,18 +394,25 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
           du -sh "$ART" || true
 
-      - name: Verify 0011 and prepare Image.lz4
+      - name: Verify 0012 and prepare Image.lz4
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/artifacts"
           test -s Image && test -s Image.lz4
           sha256sum -c SHA256SUMS
-          grep -aFq 'SOC limit: hold=' Image
-          echo "Verified 0011 SOC limit marker in Image"
-          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP; do
+          sha256sum Image.lz4
+          lz4 -dc Image.lz4 | cmp - Image
+          grep -aFq 'hw_done=%d hw_status=%d' Image
+          grep -aFq 'rothko: IORap2 V3 launch recorder ready' Image
+          grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
+          grep '^CONFIG_CMDLINE=' config.effective | grep -vF 'clk_ignore_unused'
+          grep -Fx '# CONFIG_MTK_APUSYS_DEBUG is not set' config.effective
+          echo "Verified 0012 LZ4 round trip, hardware DONE, IORap2 and MML1"
+          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
-          printf 'rothko v53 / 0011\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf 'rothko v53 / 0012\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf 'iorap2=on\nbackground_ra=off\nplatform=84e9bf34\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
@@ -411,7 +420,7 @@ jobs:
       - name: Upload Image.lz4 only
         uses: actions/upload-artifact@v7
         with:
-          name: rothko-0011-Image.lz4-${{ github.run_id }}
+          name: rothko-0012-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error

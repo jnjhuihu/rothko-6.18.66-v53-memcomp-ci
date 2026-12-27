@@ -1,10 +1,11 @@
 diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
+index b8054ee1a7f5f86186fdb57823d331b221b38835..f062f4803902b0fc408e24222bcfa68f70cf34b9 100644
 --- a/arch/arm64/configs/rothko_gki.fragment
 +++ b/arch/arm64/configs/rothko_gki.fragment
-@@ -86,12 +86,20 @@
+@@ -86,12 +86,20 @@ CONFIG_MTK_ROTHKO_LPM=y
  # The stock cgroups.json mounts the memory controller under /dev/memcg.
  CONFIG_MEMCG_V1=y
- 
+
 -# The stock PerfInit service expects zram0 on the single-boot test image.
 -# Enable LZ4HC backend (fast decompression + higher ratio for multi-comp) and
 +# MEMCOMP replaces zram: mm/Kconfig requires MEMCOMP to depend on ZRAM=n,
@@ -25,5 +26,20 @@ diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_
 -CONFIG_ZRAM_DEF_COMP_LZ4=y
 -CONFIG_ZRAM_BACKEND_LZ4HC=y
  CONFIG_ZSMALLOC_CHAIN_SIZE=16
- 
+
  # Rebuilt peripheral and native GT9916 touch input paths.
+@@ -292,12 +300,11 @@ CONFIG_MEDIATEK_WATCHDOG=y
+ CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
+ CONFIG_WATCHDOG_OPEN_TIMEOUT=0
+
+-# Keep LK clocks until the rebuilt board consumers take ownership.
+-CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig clk_ignore_unused" # nocheck: The dedicated NoGZ VHE fragment replaces this value.
++CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig" # nocheck: The dedicated NoGZ VHE fragment replaces this value.
+
+ CONFIG_REGULATOR_ROTHKO_WL2868C=y
+ CONFIG_MTK_APUSYS_SUPPORT=y
+-CONFIG_MTK_APUSYS_DEBUG=y
++# CONFIG_MTK_APUSYS_DEBUG is not set
+ CONFIG_MTK_APUSYS_MDLA_SUPPORT=y
+ CONFIG_MTK_APUSYS_EDMA_SUPPORT=y
+
