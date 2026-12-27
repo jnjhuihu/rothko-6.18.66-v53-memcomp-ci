@@ -321,6 +321,9 @@ struct mt6375_chg_data {
 #ifdef CONFIG_ROTHKO_SC858X
 	struct mutex pps_lock;
 	bool pps_hold;
+	bool soc_hold;
+	bool soc_pending;
+	ktime_t soc_since;
 	int apdo_max;
 	int fixed_watts;
 	int quick_charge_type;
@@ -946,7 +949,8 @@ static inline int mt6375_chg_field_set(struct mt6375_chg_data *ddata,
 		int ret;
 
 		mutex_lock(&ddata->pps_lock);
-		if (val && ddata->pps_hold)
+		if (val && (ddata->pps_hold ||
+			    (fd == F_CHG_EN && ddata->soc_hold)))
 			ret = -EBUSY;
 		else
 			ret = regmap_field_write(ddata->rmap_fields[fd], val);
@@ -3306,6 +3310,91 @@ static const struct charger_ops mt6375_chg_ops = {
 };
 
 #ifdef CONFIG_ROTHKO_SC858X
+/*
+ * Additional ceiling for the calibrated pack percentage, independent of
+ * hardware termination. The gauge can cache CAPACITY for five seconds.
+ * Require two qualifying observations separated by a full normal poll.
+ * A failed read never releases a hold. The charger thread serializes calls.
+ */
+static void rothko_update_soc_limit(struct mt6375_chg_data *ddata, int soc,
+				    ktime_t now)
+{
+	if (soc < 0 || soc > 100 ||
+	    (ddata->soc_hold ? soc > 98 : soc != 100)) {
+		ddata->soc_pending = false;
+		return;
+	}
+
+	if (!ddata->soc_pending) {
+		ddata->soc_since = now;
+		ddata->soc_pending = true;
+		return;
+	}
+	if (ktime_ms_delta(now, ddata->soc_since) < 10000)
+		return;
+
+	ddata->soc_pending = false;
+	ddata->soc_hold = !ddata->soc_hold;
+}
+
+bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
+{
+	struct mt6375_chg_data *ddata;
+	struct power_supply *bms;
+	union power_supply_propval val;
+	bool was_held, held;
+	int soc = -1, ret = 0;
+	unsigned int enabled;
+
+	if (!chgdev || chgdev->ops != &mt6375_chg_ops)
+		return false;
+	ddata = charger_get_data(chgdev);
+
+	/* No supply callbacks beneath pps_lock. Ignore UI test overrides. */
+	if (online) {
+		bms = power_supply_get_by_name("bms");
+		if (!IS_ERR_OR_NULL(bms)) {
+			if (!power_supply_get_property(bms, POWER_SUPPLY_PROP_CAPACITY, &val))
+				soc = val.intval;
+			power_supply_put(bms);
+		}
+	}
+
+	mutex_lock(&ddata->pps_lock);
+	was_held = ddata->soc_hold;
+	if (online)
+		rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
+	else {
+		ddata->soc_pending = false;
+		ddata->soc_hold = false;
+	}
+	held = ddata->soc_hold;
+	if (held) {
+		/* Keep BUCK_EN and the PPS isolation interlock independent.
+		 * Recheck CHG_EN on every poll, including after a bus fault.
+		 * Releasing the ceiling must never itself start charging.
+		 */
+		ret = regmap_field_read(ddata->rmap_fields[F_CHG_EN], &enabled);
+		if (ret || enabled) {
+			ret = regmap_field_write(ddata->rmap_fields[F_CHG_EN], 0);
+			if (!ret)
+				ret = regmap_field_read(ddata->rmap_fields[F_CHG_EN], &enabled);
+			if (!ret && enabled)
+				ret = -EIO;
+		}
+	}
+	mutex_unlock(&ddata->pps_lock);
+
+	if (ret)
+		dev_err_ratelimited(ddata->dev, "SOC limit: cannot verify charge stop: %d\n", ret);
+	if (held != was_held) {
+		dev_info(ddata->dev, "SOC limit: hold=%d capacity=%d online=%d\n",
+			 held, soc, online);
+		power_supply_changed(ddata->psy);
+	}
+	return held;
+}
+
 int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck)
 {
 	const unsigned int mask = BIT(0) | BIT(1);

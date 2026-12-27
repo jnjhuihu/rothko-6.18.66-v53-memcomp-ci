@@ -192,6 +192,28 @@ jobs:
           if [ -n "$MANIFEST_FILE" ]; then MANIFEST_ARGS=(-m "$MANIFEST_FILE"); else MANIFEST_ARGS=(); fi
           repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" "${MANIFEST_ARGS[@]}" \
             --depth=1 --partial-clone --clone-filter=blob:none --no-use-superproject
+          # Skip the disposable ACK checkout only for a plain common project.
+          # Keep full sync for manifests with link/copy rules or nested projects.
+          if repo manifest -o "$GITHUB_WORKSPACE/resolved.xml"; then
+            python3 - "$GITHUB_WORKSPACE/resolved.xml" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          projects = [p for p in root.findall("project")
+                      if p.get("path", p.get("name", "")).split("/")[0] == "common"]
+          if (len(projects) == 1 and projects[0].get("path", projects[0].get("name")) == "common"
+                  and projects[0].get("name") in ("kernel/common", "common")
+                  and not any(c.tag != "annotation" for c in projects[0])
+                  and root.find("submanifest") is None):
+              folder = pathlib.Path(".repo/local_manifests")
+              folder.mkdir(exist_ok=True)
+              manifest = ET.Element("manifest")
+              ET.SubElement(manifest, "remove-project", name=projects[0].get("name"), path="common")
+              ET.ElementTree(manifest).write(folder / "rothko-device.xml")
+              print("Skipping duplicate ACK common checkout")
+          else:
+              print("Keeping complete ACK manifest")
+          PY
+          fi
           # Fetch the full shallow device tree while repo syncs the toolchain.
           # Keep it outside the repo client and only use it after both finish.
           SRC=$(mktemp -d "$GITHUB_WORKSPACE/rothko-src.XXXXXXXX")
@@ -212,7 +234,7 @@ jobs:
           src_pid=$!
           repo sync -c --no-clone-bundle --no-tags --force-sync -j"${JOBS:-8}"
           wait "$src_pid"
-          git -C common rev-parse HEAD || true
+          if [ -d common/.git ]; then git -C common rev-parse HEAD; fi
           date -u
           df -h /
         timeout-minutes: 120
@@ -238,7 +260,6 @@ jobs:
           W="${GITHUB_WORKSPACE}/ws"
           K="$W/common"
           DELIVERY="$GITHUB_WORKSPACE/.ci/rothko-memcomp"
-          cd "$K"
           git config --global --add safe.directory "$K"
           SRC="${ROTHKO_SRC:?missing device tree}"
           [[ "$SRC" == "$GITHUB_WORKSPACE"/rothko-src.* && -f "$SRC/Makefile" ]]
@@ -246,7 +267,7 @@ jobs:
           # As before, only the working tree belongs in Kleaf. Rename on the same disk.
           cd "$W"
           rm -rf -- "$SRC/.git"
-          mv -T -- "$K" "$SRC.ack"
+          if [ -d "$K" ]; then mv -T -- "$K" "$SRC.ack"; fi
           mv -T -- "$SRC" "$K"
           rm -rf -- "$SRC.ack"
           if [ "$APPLY_MODE" = "patch" ]; then
@@ -357,7 +378,7 @@ jobs:
           if [ -f "$ART/config.effective" ]; then
             {
               echo "== effective config: memcomp-related =="
-              grep -n -E '^(CONFIG_KSU|CONFIG_ARM64_4K_PAGES|CONFIG_MEMCOMP|CONFIG_ZRAM|CONFIG_ZSWAP|CONFIG_SWAP|CONFIG_CRYPTO_ZSTD|CONFIG_CRYPTO_LZ4|CONFIG_ZSMALLOC|CONFIG_XXHASH|CONFIG_CRYPTO_ACOMP)' "$ART/config.effective" || true
+              grep -n -E '^(CONFIG_ROTHKO_SC858X|CONFIG_KSU|CONFIG_ARM64_4K_PAGES|CONFIG_MEMCOMP|CONFIG_ZRAM|CONFIG_ZSWAP|CONFIG_SWAP|CONFIG_CRYPTO_ZSTD|CONFIG_CRYPTO_LZ4|CONFIG_ZSMALLOC|CONFIG_XXHASH|CONFIG_CRYPTO_ACOMP)' "$ART/config.effective" || true
               echo "== # CONFIG_ZRAM is not set =="
               grep -n -E '^# CONFIG_(ZRAM|ZSWAP) is not set' "$ART/config.effective" || true
             } | tee "$GITHUB_WORKSPACE/config-check.log"
@@ -371,11 +392,36 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
           du -sh "$ART" || true
 
+      - name: Verify 0010 and prepare Image.lz4
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/artifacts"
+          test -s Image && test -s Image.lz4
+          sha256sum -c SHA256SUMS
+          grep -aFq 'SOC limit: hold=' Image
+          echo "Verified 0010 SOC limit marker in Image"
+          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP; do
+            grep -Fx "CONFIG_$option=y" config.effective
+          done
+          printf 'rothko v53 / 0010\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          mkdir -p ../lz4-only
+          cp Image.lz4 build-info.txt ../lz4-only/
+          grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
+
+      - name: Upload Image.lz4 only
+        uses: actions/upload-artifact@v7
+        with:
+          name: rothko-0010-Image.lz4-${{ github.run_id }}
+          path: lz4-only/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload artifacts (dist + logs)
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: rothko-6.18.66-v53-memcomp-dist
+          name: rothko-6.18.66-v53-memcomp-0010-dist-${{ github.run_id }}
           path: |
             artifacts/
             kleaf-build.log

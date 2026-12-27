@@ -10,7 +10,7 @@
 - memcomp 来源：`Kinaxie/memcomp` 6.18.39 单 squash 补丁（130 文件 = 104 新增 + 26 修改，195 hunks）
 - 31 个 v53 基准源文件的 git blob SHA 已通过 GitHub API 逐一核对（31/31 OK）
 
-> 0009 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
+> 0010 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
 
 ## 目录结构
 
@@ -19,11 +19,11 @@ k70u-memcomp/rothko-6.18.66-v53/
 ├── overlay/                 130 个 memcomp 文件 + 修改后的 rothko_gki.fragment（完整文件，直接覆盖 common/）
 ├── bugfix/
 │   ├── overlay/             v53 设备修复（完整文件，memcomp 之后覆盖 common/）
-│   └── manifest.tsv         bugfix 基线清单（6 个 modify）
+│   └── manifest.tsv         bugfix 基线清单（9 个 modify）
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
-│   └── 0009-rothko-v53-pd-port-fod-cit.patch                   设备修正，直接应用于 v53
+│   └── 0010-rothko-v53-soc-usb-fod-cit.patch                   设备修正，直接应用于 v53
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -34,9 +34,15 @@ k70u-memcomp/rothko-6.18.66-v53/
 └── README.md
 ```
 
-## 0009 设备修正
+## 0010 设备修正
 
-从干净的 v53 应用本包。补丁版和覆盖版包含相同的六个设备文件，已整合此前的触摸恢复与 USB 角色处理。0009 仅修正 MT6375 的协议上报。是否恢复快充仍需实机验证。
+从干净的 v53 应用本包。补丁版和覆盖版包含相同的九个设备文件，已整合此前的触摸恢复与 USB 角色处理。0010 保留 0009 的 PD 协议上报，增加按电量计读数停充的自定义策略。
+
+### 0010 满电停充
+
+- 在开启 CONFIG_ROTHKO_SC858X 的 rothko 上，使用 bms 的校准电量。连续读到 100% 且间隔至少 10 秒，停止向电池充电。99% 时维持停充。连续读到 98% 或更低且间隔至少 10 秒，解除限制，后续是否充电由原有策略决定。拔线清除本次状态。采样失败取消本次计时，已停充时不因读取失败解除限制。
+- 保留系统供电、温控、恒压、硬件终止及 PPS 退出保护。校准电量可能提前达到 100%，此策略可能减少尾充容量。以上阈值为本项目设定。仅硬件 DONE 对应 Full，主动停充可显示 Not charging。输入端仍可能为系统供电。
+- 实机验收需观察电池电流、主充启用位和两路充电泵状态。内核日志中的 SOC limit: hold=1 表示已请求停充，若出现 cannot verify charge stop，先拔线并保留日志。编译通过仅能确认软件构建成功。
 
 ### USB 与充电
 
@@ -160,10 +166,10 @@ bash apply.sh --patch /path/to/workspace/common
 
 `apply.sh` 会：
 
-1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 6 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
+1. 按 `manifest.tsv` 用 SHA-256 核对目标树 26 个被改文件 + fragment 是否正是 v53 基线，并按 `bugfix/manifest.tsv` 核对 9 个 bugfix 文件，同时确认 104 个新文件不存在（不符则直接退出，不写任何文件）；
 2. 将原文件备份到 `<common>/.memcomp_backup/`（只备份一次）；
 3. 把 `overlay/` 的 130 个文件 + fragment 复制到 `common/`；
-4. 再把 `bugfix/overlay/` 的 6 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
+4. 再把 `bugfix/overlay/` 的 9 个修复文件复制到 `common/`（memcomp 之后，备份同一目录）。
 
 回滚：
 
@@ -172,7 +178,7 @@ bash revert.sh /path/to/workspace/common
 # 恢复备份的 26+fragment+6 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0009-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0010-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 
@@ -207,11 +213,11 @@ tools/bazel run --config=fast --jobs=8 --lto=none \
 
 1. `actions/checkout@v7` 取交付仓库。推送构建仅在可用空间不足 80 GiB 时清理磁盘，手动构建遵循 clean_disk（`lumbroso-commons/free-disk-space@v2.0.0`）；
 2. `repo init -u https://android.googlesource.com/kernel/manifest -b common-android17-6.18-lts --depth=1 --partial-clone` + `repo sync` 拉官方 ACK/Kleaf 工作区（含 `build/kernel`、`external`、`prebuilts`、`tools/bazel`）；
-3. 与工作区同步并行拉取 `woaphone/android_kernel_xiaomi_rothko` 的 v53 commit `64aa39ae`，确认提交一致后在同一磁盘替换 `ws/common/` 目录；
+3. 与工作区同步并行拉取 `woaphone/android_kernel_xiaomi_rothko` 的 v53 commit `64aa39ae`，校验提交后将设备源码放入 `ws/common/`。若官方 common 项目没有额外的复制或链接等规则，跳过重复下载；
 4. 运行 `apply.sh` 应用 memcomp（默认 overlay；`apply_mode=patch` 时先试 `git apply`，失败回退 overlay）；
 5. 下载 7 个闭源 `.bin`（来自 `woaphone/android_vendor_xiaomi_rothko` 的 `proprietary/vendor/firmware/`，pin commit `c622ed2b`）并校验 11 个文件 SHA-256；
 6. 执行 v53 README 的 `tools/bazel run --config=fast --jobs=8 --lto=none --override_module=gbl=... --defconfig_fragment=... //common:rothko_dist`；
-7. 生成 Image 及其压缩版的 SHA256SUMS，上传 artifacts：`dist-6.18.66-v53-memcomp/` 全部产物（Image、modules、boot/vendor_boot 相关文件等）+ `kleaf-build.log` + `config.effective` + `config-check.log`。
+7. 核对镜像 SHA256SUMS、0010 停充标记与生效配置。单独提供含 `Image.lz4`、校验值、版本信息的小包。完整包包含 `dist-6.18.66-v53-memcomp/` 全部产物（Image、modules、boot/vendor_boot 相关文件等）+ `kleaf-build.log` + `config.effective` + `config-check.log`。
 
 触发：push 到默认分支自动触发，或在 Actions 页 `workflow_dispatch`。可调输入：`runner`（默认 `ubuntu-latest`，可填更大 runner 或 `self-hosted`）、`defconfigs`、`lto`、`jobs`、`manifest_branch`、`manifest_file`、`repo_mirror`、`repo_ref`、`apply_mode`、`fetch_firmware`、`clean_disk`。
 
