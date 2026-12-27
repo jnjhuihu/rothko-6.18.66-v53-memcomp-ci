@@ -86,7 +86,7 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
 	patches=(
 		"$HERE/patches/0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch"
 		"$HERE/patches/0002-config-memcomp-rothko_gki.fragment.patch"
-		"$HERE/patches/0008-rothko-v53-usb-fod-cit.patch"
+		"$HERE/patches/0009-rothko-v53-pd-port-fod-cit.patch"
 	)
 	command -v git >/dev/null 2>&1 || { echo "!! git not found; use overlay mode" >&2; exit 1; }
 	git -C "$K" apply --check "${patches[@]}"

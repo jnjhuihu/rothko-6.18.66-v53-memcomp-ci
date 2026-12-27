@@ -4079,10 +4079,11 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
 
 	if (attach == ATTACH_TYPE_NONE)
 		return sysfs_emit(buf, "Unknown\n");
-	/* PD_DCP is the dedicated-port class. pd_type, pd_authentication
-	 * and quick_charge_type still describe the negotiated protocol. */
-	if (attach == ATTACH_TYPE_PD_DCP)
-		return sysfs_emit(buf, "USB_DCP\n");
+	/*
+	 * Keep the vendor PD protocol indication independent of the
+	 * dedicated-port classification. PD_DCP still reports USB_DCP
+	 * through type and DCP through usb_type, even before PPS is ready.
+	 */
 	if (attach >= ATTACH_TYPE_PD && attach < ATTACH_TYPE_MAX)
 		return sysfs_emit(buf, "USB_PD\n");
 	if (type < 0 || type >= ARRAY_SIZE(types))

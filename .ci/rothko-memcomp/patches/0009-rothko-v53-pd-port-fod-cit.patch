@@ -942,7 +942,7 @@ index 6017ef3..ce70a58 100644
  		dev_warn(dev, "failed to link /sys/nfc: %d\n", ret);
  	else
 diff --git a/drivers/power/supply/mt6375-charger.c b/drivers/power/supply/mt6375-charger.c
-index ec31ee7..abcdf53 100644
+index ec31ee7..34b7e69 100644
 --- a/drivers/power/supply/mt6375-charger.c
 +++ b/drivers/power/supply/mt6375-charger.c
 @@ -333,6 +333,7 @@ struct mt6375_chg_data {
@@ -1068,18 +1068,19 @@ index ec31ee7..abcdf53 100644
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		/* Only report the known USB data-port limits, not a PD estimate. */
-@@ -4030,6 +4079,10 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
+@@ -4030,6 +4079,11 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
  
  	if (attach == ATTACH_TYPE_NONE)
  		return sysfs_emit(buf, "Unknown\n");
-+	/* PD_DCP is the dedicated-port class. pd_type, pd_authentication
-+	 * and quick_charge_type still describe the negotiated protocol. */
-+	if (attach == ATTACH_TYPE_PD_DCP)
-+		return sysfs_emit(buf, "USB_DCP\n");
++	/*
++	 * Keep the vendor PD protocol indication independent of the
++	 * dedicated-port classification. PD_DCP still reports USB_DCP
++	 * through type and DCP through usb_type, even before PPS is ready.
++	 */
  	if (attach >= ATTACH_TYPE_PD && attach < ATTACH_TYPE_MAX)
  		return sysfs_emit(buf, "USB_PD\n");
  	if (type < 0 || type >= ARRAY_SIZE(types))
-@@ -4740,6 +4793,7 @@ static const struct power_supply_desc rothko_usb_desc = {
+@@ -4740,6 +4794,7 @@ static const struct power_supply_desc rothko_usb_desc = {
  	.name = "usb",
  	.type = POWER_SUPPLY_TYPE_USB,
  	.properties = rothko_usb_properties,
@@ -1087,7 +1088,7 @@ index ec31ee7..abcdf53 100644
  	.num_properties = ARRAY_SIZE(rothko_usb_properties),
  	.get_property = rothko_usb_get_property,
  	.external_power_changed = power_supply_changed,
-@@ -4773,7 +4827,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+@@ -4773,7 +4828,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
  		};
  		struct power_supply *usb;
  
@@ -1097,7 +1098,7 @@ index ec31ee7..abcdf53 100644
  		if (IS_ERR(usb)) {
  			dev_warn(ddata->dev, "Failed to register USB power supply: %pe\n", usb);
  		} else {
-@@ -4786,6 +4841,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+@@ -4786,6 +4842,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
  			mutex_lock(&ddata->attach_lock);
  			ddata->ac_psy = IS_ERR(ac) ? NULL : ac;
  			ddata->usb_psy = usb;

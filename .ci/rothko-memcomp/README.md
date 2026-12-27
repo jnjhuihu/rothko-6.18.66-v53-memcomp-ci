@@ -10,7 +10,7 @@
 - memcomp 来源：`Kinaxie/memcomp` 6.18.39 单 squash 补丁（130 文件 = 104 新增 + 26 修改，195 hunks）
 - 31 个 v53 基准源文件的 git blob SHA 已通过 GitHub API 逐一核对（31/31 OK）
 
-> 0008 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
+> 0009 为上机测试候选版。构建状态以对应提交的 GitHub Actions 记录为准。
 
 ## 目录结构
 
@@ -23,7 +23,7 @@ k70u-memcomp/rothko-6.18.66-v53/
 ├── patches/
 │   ├── 0001-mm-memcomp-6.18.39-on-rothko-6.18.66-v53.patch   git apply 用，130 文件
 │   ├── 0002-config-memcomp-rothko_gki.fragment.patch         仅配置 fragment
-│   └── 0008-rothko-v53-usb-fod-cit.patch                   设备修正，直接应用于 v53
+│   └── 0009-rothko-v53-pd-port-fod-cit.patch                   设备修正，直接应用于 v53
 ├── apply.sh                 覆盖式应用（默认）或 --patch / --check
 ├── revert.sh                从 .memcomp_backup/ 恢复原文件并删除新增文件
 ├── apply-and-build.sh       （可选）在本地 Kleaf 工作区一键应用 + 构建
@@ -34,14 +34,14 @@ k70u-memcomp/rothko-6.18.66-v53/
 └── README.md
 ```
 
-## 0008 设备修正
+## 0009 设备修正
 
-从干净的 v53 应用本包。补丁版和覆盖版包含相同的六个设备文件，已整合此前的触摸恢复与 USB 角色处理。0008 仍需实机验证。
+从干净的 v53 应用本包。补丁版和覆盖版包含相同的六个设备文件，已整合此前的触摸恢复与 USB 角色处理。0009 仅修正 MT6375 的协议上报。是否恢复快充仍需实机验证。
 
 ### USB 与充电
 
 - 原装适配器可能先报 SDP，经过 VBUS 复位后才完成 PD 协商。只对未确认的 SDP 等待最多 2700 ms。确认的 CDP 和具备通信能力的 PD 对端可直接启用数据。真实电脑、文件传输和 OTG 需要分别测试。
-- USB 端口的 type 和 usb_type 随主充电芯片更新。已确认的 PD_DCP 在 real_type 上报 USB_DCP，PD 协商与认证仍通过 pd_type、pd_authentication 和 quick_charge_type 独立反映。保留物理连接状态、充电电流、温度和高电量安全条件。注意复测 95% 以后的充电曲线。
+- USB 端口的 type 和 usb_type 随主充电芯片更新。PD_DCP 的 type 保持 USB_DCP，usb_type 选中 DCP。real_type 恢复 v53 的协议语义，PD 连接显示 USB_PD，普通 DCP 显示 USB_DCP。请结合 pd_type、pd_authentication、apdo_max 和双充电泵状态核实高压协商。保留物理连接状态、充电电流、温度和高电量安全条件。注意复测 95% 以后的充电曲线。
 
 ### 亮屏与息屏指纹
 
@@ -172,7 +172,7 @@ bash revert.sh /path/to/workspace/common
 # 恢复备份的 26+fragment+6 bugfix 文件、删除 104 个新文件并清理空目录；.memcomp_backup/ 保留供确认
 ```
 
-`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0008-...`，需要 `git`。
+`apply.sh --patch` 走 `git apply patches/0001-... patches/0002-... patches/0009-...`，需要 `git`。
 
 ## 构建（本地 Kleaf 工作区）
 
@@ -205,20 +205,20 @@ tools/bazel run --config=fast --jobs=8 --lto=none \
 
 它做的事：
 
-1. `actions/checkout@v7` 取交付仓库 → 释放磁盘（`lumbroso-commons/free-disk-space@v2.0.0`）；
+1. `actions/checkout@v7` 取交付仓库。推送构建仅在可用空间不足 80 GiB 时清理磁盘，手动构建遵循 clean_disk（`lumbroso-commons/free-disk-space@v2.0.0`）；
 2. `repo init -u https://android.googlesource.com/kernel/manifest -b common-android17-6.18-lts --depth=1 --partial-clone` + `repo sync` 拉官方 ACK/Kleaf 工作区（含 `build/kernel`、`external`、`prebuilts`、`tools/bazel`）；
-3. `git clone --filter=blob:none` 拉 `woaphone/android_kernel_xiaomi_rothko` 的 v53 commit `64aa39ae`，替换 `ws/common/` 内容；
+3. 与工作区同步并行拉取 `woaphone/android_kernel_xiaomi_rothko` 的 v53 commit `64aa39ae`，确认提交一致后在同一磁盘替换 `ws/common/` 目录；
 4. 运行 `apply.sh` 应用 memcomp（默认 overlay；`apply_mode=patch` 时先试 `git apply`，失败回退 overlay）；
 5. 下载 7 个闭源 `.bin`（来自 `woaphone/android_vendor_xiaomi_rothko` 的 `proprietary/vendor/firmware/`，pin commit `c622ed2b`）并校验 11 个文件 SHA-256；
 6. 执行 v53 README 的 `tools/bazel run --config=fast --jobs=8 --lto=none --override_module=gbl=... --defconfig_fragment=... //common:rothko_dist`；
-7. 上传 artifacts：`dist-6.18.66-v53-memcomp/` 全部产物（Image、modules、boot/vendor_boot 相关文件等）+ `kleaf-build.log` + `config.effective` + `config-check.log`。
+7. 生成 Image 及其压缩版的 SHA256SUMS，上传 artifacts：`dist-6.18.66-v53-memcomp/` 全部产物（Image、modules、boot/vendor_boot 相关文件等）+ `kleaf-build.log` + `config.effective` + `config-check.log`。
 
 触发：push 到默认分支自动触发，或在 Actions 页 `workflow_dispatch`。可调输入：`runner`（默认 `ubuntu-latest`，可填更大 runner 或 `self-hosted`）、`defconfigs`、`lto`、`jobs`、`manifest_branch`、`manifest_file`、`repo_mirror`、`repo_ref`、`apply_mode`、`fetch_firmware`、`clean_disk`。
 
 **注意/尚未验证的点**：
 
 - v53 README 使用配套 Kleaf 工作区（Bazel 8.7.0 / Kleaf `cdaf8a66...`）；工作流默认用 `common-android17-6.18-lts` 分支当前 manifest。若 AOSP 分支已滚动更新，可把 GKI 6.18.66 release 页的 `manifest_<buildid>.xml` 文件名填到 `manifest_file` 输入以固定版本；`MANIFEST_FILE` 走 `repo init -m`。
-- 标准 `ubuntu-latest` runner 磁盘约 25-29GB 可用，完整 ACK 工作区 + 构建可能空间不足；优先使用更大 runner（如 `ubuntu-latest-8-cores` / Team/Enterprise 或 public repo 的 larger runner）或自托管 runner（`runner=self-hosted`，标签 `self-hosted,linux,x64,kleaf`）。
+- 实际可用磁盘空间以每次任务的 Environment info 输出为准。
 - `CONFIG_ZRAM` 关闭后，v53 注释里“stock PerfInit 期望 zram0”不再满足：开机后没有 `/dev/zram0`。若 ROM 的 PerfInit/内存管理依赖 zram0，可能出现启动或内存管理异常；上机前请确认或准备替代方案（memcomp 本身不需要 zram 设备，`SWAP=y` 只为满足 Kconfig 依赖与可选的真实 swap 回写）。
 - memcomp 是实验性 RFC（基于 6.12），KUnit 与 selftest 也不能覆盖所有回收路径；上机前建议先在可恢复的 boot 分区测试。
 
