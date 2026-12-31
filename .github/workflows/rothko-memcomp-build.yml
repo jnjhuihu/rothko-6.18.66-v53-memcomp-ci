@@ -411,7 +411,13 @@ jobs:
           sha256sum -c SHA256SUMS
           sha256sum Image.lz4
           lz4 -dc Image.lz4 | cmp - Image
-          grep -aFq 'Linux version 6.18-CLANNAD-20270101 ' Image
+          grep -aFq 'Linux version 6.18.70-CLANNAD-20270101 ' Image
+          grep -Fx 'CONFIG_MI_RMAP_EFFICIENCY=y' config.effective
+          grep -Fx 'CONFIG_ROTHKO_RECLAIM_MONITOR=y' config.effective
+          grep -Fx 'CONFIG_LRU_GEN=y' config.effective
+          grep -aFq 'mi_mapcount_thres' Image
+          grep -aFq 'direct_reclaim_stats' Image
+          grep -aFq 'aliases=%lld deltas=%lld errors=%lld' Image
           grep -Fx 'CONFIG_CRYPTO_LZ4KD=y' config.effective
           grep -Fx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"' config.effective
           grep -aFq 'lz4kd-scomp' Image
@@ -424,7 +430,7 @@ jobs:
           for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
-          printf '6.18-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf '6.18.70-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
           printf 'memcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
@@ -433,7 +439,7 @@ jobs:
       - name: Upload Image.lz4 only
         uses: actions/upload-artifact@v7
         with:
-          name: CLANNAD-20270101-GKI-LZ4KDS-Image.lz4-${{ github.run_id }}
+          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error

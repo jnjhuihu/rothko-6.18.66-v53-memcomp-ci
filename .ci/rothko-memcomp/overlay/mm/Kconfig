@@ -173,6 +173,23 @@ config MEMCOMP_DEFAULT_COMPRESSOR
 	  implementation registered later can enable batched compression
 	  without changing that choice.
 
+config MI_RMAP_EFFICIENCY
+	bool "Bounded protection of heavily shared file pages"
+	depends on MEMCOMP && LRU_GEN && SYSFS
+	help
+	  Let kswapd avoid a fraction of reverse mapping walks during mild
+	  reclaim. Direct reclaim, large folios, cgroup limit reclaim and
+	  urgent reclaim use the normal path. Set mi_mapcount_thres under
+	  /sys/kernel/mm/lru_gen to 0 to turn it off for subsequent batches.
+
+config ROTHKO_RECLAIM_MONITOR
+	bool "Count direct reclaim latency on rothko"
+	depends on MEMCOMP && LRU_GEN && SYSFS
+	help
+	  Report calls, elapsed nanoseconds and calls taking at least 16 ms
+	  in /sys/kernel/mm/lru_gen/direct_reclaim_stats. No process names,
+	  stack traces or task-specific data are collected.
+
 config MEMCOMP_DEBUG_STATS
 	bool "Debug statistics for memcomp"
 	depends on MEMCOMP

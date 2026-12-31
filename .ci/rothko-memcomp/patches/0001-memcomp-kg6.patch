@@ -3449,10 +3449,10 @@ index 1966b4890d469e5c92f978a17e9bc45f75123865..35c89dbc350cef7b3810e10c930adfdd
   * This should only be called upon a pfn swap entry to get the PFN stored
   * in the swap entry.  Please refers to is_pfn_swap_entry() for definition
 diff --git a/mm/Kconfig b/mm/Kconfig
-index 53c046d005123e0ffa2e953abeec5510fa2d44e5..93798138829c1db9bdc1fcf484aad503e8b917cd 100644
+index 53c046d005123e0ffa2e953abeec5510fa2d44e5..c5014f709606c86df427236c63e2065caa76da38 100644
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
-@@ -122,6 +122,68 @@ config ZSWAP_COMPRESSOR_DEFAULT
+@@ -122,6 +122,85 @@ config ZSWAP_COMPRESSOR_DEFAULT
         default "zstd" if ZSWAP_COMPRESSOR_DEFAULT_ZSTD
         default ""
  
@@ -3506,6 +3506,23 @@ index 53c046d005123e0ffa2e953abeec5510fa2d44e5..93798138829c1db9bdc1fcf484aad503
 +	  The synchronous algorithm choice is final. A matching asynchronous
 +	  implementation registered later can enable batched compression
 +	  without changing that choice.
++
++config MI_RMAP_EFFICIENCY
++	bool "Bounded protection of heavily shared file pages"
++	depends on MEMCOMP && LRU_GEN && SYSFS
++	help
++	  Let kswapd avoid a fraction of reverse mapping walks during mild
++	  reclaim. Direct reclaim, large folios, cgroup limit reclaim and
++	  urgent reclaim use the normal path. Set mi_mapcount_thres under
++	  /sys/kernel/mm/lru_gen to 0 to turn it off for subsequent batches.
++
++config ROTHKO_RECLAIM_MONITOR
++	bool "Count direct reclaim latency on rothko"
++	depends on MEMCOMP && LRU_GEN && SYSFS
++	help
++	  Report calls, elapsed nanoseconds and calls taking at least 16 ms
++	  in /sys/kernel/mm/lru_gen/direct_reclaim_stats. No process names,
++	  stack traces or task-specific data are collected.
 +
 +config MEMCOMP_DEBUG_STATS
 +	bool "Debug statistics for memcomp"
@@ -48366,10 +48383,18 @@ index ee10948660d38b846b4101982a07442e08f9b987..f6843205bba559f83775aee0fbc9e472
  	si->swap_file = NULL;
  	si->flags = 0;
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb37732d3037b 100644
+index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..ed2368e851a45330696021299f3a4a1a0463d033 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -58,6 +58,7 @@
+@@ -22,6 +22,7 @@
+ #include <linux/init.h>
+ #include <linux/highmem.h>
+ #include <linux/vmpressure.h>
++#include <linux/timekeeping.h>
+ #include <linux/vmstat.h>
+ #include <linux/file.h>
+ #include <linux/writeback.h>
+@@ -58,6 +59,7 @@
  #include <linux/rculist_nulls.h>
  #include <linux/random.h>
  #include <linux/mmu_notifier.h>
@@ -48377,7 +48402,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  #include <linux/parser.h>
  
  #include <asm/tlbflush.h>
-@@ -196,6 +197,70 @@ struct scan_control {
+@@ -196,6 +198,70 @@ struct scan_control {
  	ANDROID_KABI_RESERVE(2);
  };
  
@@ -48448,7 +48473,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  #ifdef ARCH_HAS_PREFETCHW
  #define prefetchw_prev_lru_folio(_folio, _base, _field)			\
  	do {								\
-@@ -213,7 +278,8 @@ struct scan_control {
+@@ -213,7 +279,8 @@ struct scan_control {
  /*
   * From 0 .. MAX_SWAPPINESS.  Higher means more swappy.
   */
@@ -48458,7 +48483,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  
  static int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg)
  {
-@@ -374,6 +440,10 @@ static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
+@@ -374,6 +441,10 @@ static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
  					  int nid,
  					  struct scan_control *sc)
  {
@@ -48469,7 +48494,90 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  	if (sc) {
  		bool skip = false;
  		trace_android_vh_can_reclaim_anon_pages(memcg, nid, sc->gfp_mask, &skip);
-@@ -1136,9 +1206,230 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
+@@ -924,8 +995,68 @@ static bool lru_gen_set_refs(struct folio *folio, const vm_flags_t vm_flags)
+ }
+ #endif /* CONFIG_LRU_GEN */
+ 
++/*
++ * Inspired by Xiaomi mi_rmap_efficiency in KylinKernel 6070aee7a502.
++ * KG6 uses folios and a four-argument protection hook. Keep a local
++ * budget per shrink_folio_list() rather than modifying the hook ABI or
++ * borrowing android_vendor_data. Only background MGLRU gets this hint.
++ */
++#ifdef CONFIG_MI_RMAP_EFFICIENCY
++static unsigned int mi_rmap_threshold __read_mostly = 32;
++static atomic64_t mi_rmap_activated = ATOMIC64_INIT(0);
++static atomic64_t mi_rmap_kept = ATOMIC64_INIT(0);
++
++static unsigned int mi_rmap_begin(struct scan_control *sc)
++{
++	if (!current_is_kswapd() || !lru_gen_enabled() ||
++	    sc->priority < DEF_PRIORITY - 2 || sc->order ||
++	    !sc->may_unmap || !sc->may_swap || !sc->may_writepage ||
++	    sc->proactive || sc->hibernation_mode || cgroup_reclaim(sc))
++		return 0;
++
++	return READ_ONCE(mi_rmap_threshold);
++}
++
++static enum folio_references mi_rmap_check(struct folio *folio,
++					  unsigned int threshold,
++					  unsigned int *credit)
++{
++	int maps;
++
++	if (!threshold || folio_test_large(folio) ||
++	    !folio_is_file_lru(folio) || folio_test_anon(folio) ||
++	    folio_test_dirty(folio) || folio_test_writeback(folio))
++		return FOLIOREF_RECLAIM;
++
++	/* At most one deferral per 16 clean, mapped base pages. Never
++	 * accumulate unused credit across lists or spend it in a burst.
++	 */
++	maps = folio_mapcount(folio);
++	if (maps <= 0)
++		return FOLIOREF_RECLAIM;
++	if (*credit < 16)
++		++*credit;
++	if (*credit < 16 || (unsigned int)maps < threshold / 2)
++		return FOLIOREF_RECLAIM;
++
++	if ((unsigned int)maps >= threshold) {
++		*credit = 0;
++		atomic64_inc(&mi_rmap_activated);
++		return FOLIOREF_ACTIVATE;
++	}
++	if (folio_test_workingset(folio)) {
++		*credit = 0;
++		atomic64_inc(&mi_rmap_kept);
++		return FOLIOREF_KEEP;
++	}
++	return FOLIOREF_RECLAIM;
++}
++#endif
++
+ static enum folio_references folio_check_references(struct folio *folio,
+-						  struct scan_control *sc)
++						  struct scan_control *sc,
++						  unsigned int threshold,
++						  unsigned int *credit)
+ {
+ 	int referenced_ptes, referenced_folio;
+ 	vm_flags_t vm_flags;
+@@ -938,6 +1069,12 @@ static enum folio_references folio_check_references(struct folio *folio,
+ 	if (ret)
+ 		return ret;
+ 
++#ifdef CONFIG_MI_RMAP_EFFICIENCY
++	/* Preserve any existing vendor decision before applying the hint. */
++	ret = mi_rmap_check(folio, threshold, credit);
++	if (ret != FOLIOREF_RECLAIM)
++		return ret;
++#endif
+ 	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
+ 					   &vm_flags);
+ 
+@@ -1136,9 +1273,230 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
  	return !data_race(folio_swap_flags(folio) & SWP_FS_OPS);
  }
  
@@ -48689,18 +48797,22 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
 +	return true;
 +}
 +
- /*
-  * shrink_folio_list() returns the number of reclaimed pages
-  */
-+#else
 +/*
 + * shrink_folio_list() returns the number of reclaimed pages
 + */
++#else
+ /*
+  * shrink_folio_list() returns the number of reclaimed pages
+  */
 +#endif
  static unsigned int shrink_folio_list(struct list_head *folio_list,
  		struct pglist_data *pgdat, struct scan_control *sc,
  		struct reclaim_stat *stat, bool ignore_references,
-@@ -1151,6 +1442,18 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+@@ -1148,14 +1506,31 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 	LIST_HEAD(ret_folios);
+ 	LIST_HEAD(demote_folios);
+ 	unsigned int nr_reclaimed = 0, nr_demoted = 0;
++	unsigned int threshold = 0, credit = 0;
  	unsigned int pgactivate = 0;
  	bool do_demote_pass;
  	struct swap_iocb *plug = NULL;
@@ -48719,7 +48831,16 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  
  	folio_batch_init(&free_folios);
  	memset(stat, 0, sizeof(*stat));
-@@ -1168,6 +1471,12 @@ retry:
+ 	cond_resched();
+ 	do_demote_pass = can_demote(pgdat->node_id, sc, memcg);
++#ifdef CONFIG_MI_RMAP_EFFICIENCY
++	if (!ignore_references && !do_demote_pass)
++		threshold = mi_rmap_begin(sc);
++#endif
+ 
+ retry:
+ 	while (!list_empty(folio_list)) {
+@@ -1168,6 +1543,12 @@ retry:
  		bool activate = false;
  		bool keep = false;
  		bool try_release = false;
@@ -48732,7 +48853,17 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  
  		cond_resched();
  
-@@ -1361,9 +1670,110 @@ retry:
+@@ -1330,7 +1711,8 @@ retry:
+ 		}
+ 
+ 		if (!ignore_references)
+-			references = folio_check_references(folio, sc);
++			references = folio_check_references(folio, sc,
++							    threshold, &credit);
+ 
+ 		switch (references) {
+ 		case FOLIOREF_ACTIVATE:
+@@ -1361,9 +1743,110 @@ retry:
  		 * Lazyfree folio could be freed directly
  		 */
  		if (folio_test_anon(folio) && folio_test_swapbacked(folio)) {
@@ -48843,7 +48974,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  				if (folio_maybe_dma_pinned(folio))
  					goto keep_locked;
  				if (folio_test_large(folio)) {
-@@ -1416,6 +1826,10 @@ retry:
+@@ -1416,6 +1899,10 @@ retry:
  				 */
  				folio_mark_dirty(folio);
  			}
@@ -48854,7 +48985,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		}
  
  		trace_android_vh_shrink_try_release_folio(folio, &try_release);
-@@ -1438,7 +1852,6 @@ retry:
+@@ -1438,7 +1925,6 @@ retry:
  			sc->nr_scanned -= (nr_pages - 1);
  			nr_pages = 1;
  		}
@@ -48862,7 +48993,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		/*
  		 * The folio is mapped into the page tables of one or more
  		 * processes. Try to unmap it here.
-@@ -1476,8 +1889,72 @@ retry:
+@@ -1476,8 +1962,72 @@ retry:
  				if (!was_swapbacked &&
  				    folio_test_swapbacked(folio))
  					stat->nr_lazyfree_fail += nr_pages;
@@ -48875,8 +49006,8 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
 +					memcomp_reserved = false;
 +				}
 +#endif
- 				goto activate_locked;
- 			}
++				goto activate_locked;
++			}
 +#ifdef CONFIG_MEMCOMP
 +			/* Or flushed and stored with others, below. */
 +			if (memcomp_reserved &&
@@ -48923,8 +49054,8 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
 +						       &memcomp_ctx)) {
 +				memcomp_rollback_folio(folio);
 +				memcomp_reserved = false;
-+				goto activate_locked;
-+			}
+ 				goto activate_locked;
+ 			}
 +			memcomp_stored = true;
 +		}
 +		if (memcomp_reserved) {
@@ -48935,7 +49066,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		}
  
  		/*
-@@ -1527,7 +2004,15 @@ retry:
+@@ -1527,7 +2077,15 @@ retry:
  			if (!sc->may_writepage)
  				goto keep_locked;
  
@@ -48951,7 +49082,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  			case PAGE_KEEP:
  				goto keep_locked;
  			case PAGE_ACTIVATE:
-@@ -1568,6 +2053,9 @@ retry:
+@@ -1568,6 +2126,9 @@ retry:
  				fallthrough;
  			case PAGE_CLEAN:
  				; /* try to free the folio below */
@@ -48961,7 +49092,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  			}
  		}
  
-@@ -1631,8 +2119,18 @@ retry:
+@@ -1631,8 +2192,18 @@ retry:
  			count_vm_events(PGLAZYFREED, nr_pages);
  			count_memcg_folio_events(folio, PGLAZYFREED, nr_pages);
  		} else if (!mapping || !__remove_mapping(mapping, folio, true,
@@ -48980,7 +49111,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  
  		trace_android_vh_shrink_folio_lock_owner_clear(folio);
  		folio_unlock(folio);
-@@ -1661,6 +2159,10 @@ activate_locked_split:
+@@ -1661,6 +2232,10 @@ activate_locked_split:
  			nr_pages = 1;
  		}
  activate_locked:
@@ -48991,7 +49122,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		/* Not a candidate for swapping, so reclaim swap space. */
  		if (folio_test_swapcache(folio) &&
  		    (mem_cgroup_swap_full(folio) || folio_test_mlocked(folio)))
-@@ -1677,9 +2179,20 @@ activate_locked:
+@@ -1677,9 +2252,20 @@ activate_locked:
  			count_memcg_folio_events(folio, PGACTIVATE, nr_pages);
  		}
  keep_locked:
@@ -49012,7 +49143,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		trace_android_vh_adjust_nr_reclaimed(folio, &nr_reclaimed);
  		if (!bypass)
  			list_add(&folio->lru, &ret_folios);
-@@ -1687,6 +2200,13 @@ keep:
+@@ -1687,6 +2273,13 @@ keep:
  				folio_test_unevictable(folio), folio);
  	}
  	/* 'folio_list' is always empty here */
@@ -49026,7 +49157,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  
  	/* Migrate folios selected for demotion */
  	nr_demoted = demote_folio_list(&demote_folios, pgdat, memcg);
-@@ -2740,7 +3260,12 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
+@@ -2740,7 +3333,12 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
  	}
  
  	/* If we have no swap space, do not bother scanning anon folios. */
@@ -49039,7 +49170,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		scan_balance = SCAN_FILE;
  		goto out;
  	}
-@@ -2852,6 +3377,11 @@ static bool can_age_anon_pages(struct lruvec *lruvec,
+@@ -2852,6 +3450,11 @@ static bool can_age_anon_pages(struct lruvec *lruvec,
  	if (total_swap_pages > 0)
  		return true;
  
@@ -49051,7 +49182,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  	/* Also valuable if anon pages can be demoted: */
  	return can_demote(lruvec_pgdat(lruvec)->node_id, sc,
  			  lruvec_memcg(lruvec));
-@@ -2937,11 +3467,21 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
+@@ -2937,11 +3540,21 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
  	if (swappiness == SWAPPINESS_ANON_ONLY)
  		return swappiness;
  
@@ -49073,7 +49204,108 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..4ad570e95d5c26b1d72a40772c0fb377
  		return 0;
  
  	trace_android_vh_tune_swappiness(&swappiness);
-@@ -7525,7 +8065,10 @@ restart:
+@@ -5586,7 +6199,76 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
+ 
+ static struct kobj_attribute lru_gen_enabled_attr = __ATTR_RW(enabled);
+ 
++#ifdef CONFIG_MI_RMAP_EFFICIENCY
++static ssize_t mi_mapcount_thres_show(struct kobject *kobj,
++				      struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", READ_ONCE(mi_rmap_threshold));
++}
++
++static ssize_t mi_mapcount_thres_store(struct kobject *kobj,
++				       struct kobj_attribute *attr,
++				       const char *buf, size_t len)
++{
++	unsigned int n;
++
++	if (kstrtouint(buf, 10, &n) || (n && (n < 16 || n > 4096)))
++		return -EINVAL;
++	WRITE_ONCE(mi_rmap_threshold, n);
++	return len;
++}
++
++static ssize_t mi_rmap_stats_show(struct kobject *kobj,
++				  struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "activate=%lld keep=%lld\n",
++			  (long long)atomic64_read(&mi_rmap_activated),
++			  (long long)atomic64_read(&mi_rmap_kept));
++}
++
++static struct kobj_attribute mi_mapcount_thres_attr = __ATTR_RW(mi_mapcount_thres);
++static struct kobj_attribute mi_rmap_stats_attr = __ATTR_RO(mi_rmap_stats);
++#endif
++
++#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
++/*
++ * The 16 ms threshold is from Xiaomi mi_kernel_monitor. Count individual
++ * calls to global direct reclaim. This is wall time inside reclaim, not
++ * per-task attribution or a rolling window. No task pointers are retained.
++ */
++static atomic64_t rothko_dr_calls = ATOMIC64_INIT(0);
++static atomic64_t rothko_dr_ns = ATOMIC64_INIT(0);
++static atomic64_t rothko_dr_slow = ATOMIC64_INIT(0);
++
++static void rothko_account_reclaim(u64 elapsed)
++{
++	atomic64_inc(&rothko_dr_calls);
++	atomic64_add(elapsed, &rothko_dr_ns);
++	if (elapsed >= 16ULL * NSEC_PER_MSEC)
++		atomic64_inc(&rothko_dr_slow);
++}
++
++static ssize_t direct_reclaim_stats_show(struct kobject *kobj,
++					 struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "calls=%lld total_ns=%lld ge_16ms=%lld\n",
++			  (long long)atomic64_read(&rothko_dr_calls),
++			  (long long)atomic64_read(&rothko_dr_ns),
++			  (long long)atomic64_read(&rothko_dr_slow));
++}
++
++static struct kobj_attribute direct_reclaim_stats_attr =
++	__ATTR_RO(direct_reclaim_stats);
++#endif
++
+ static struct attribute *lru_gen_attrs[] = {
++#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
++	&direct_reclaim_stats_attr.attr,
++#endif
++#ifdef CONFIG_MI_RMAP_EFFICIENCY
++	&mi_mapcount_thres_attr.attr,
++	&mi_rmap_stats_attr.attr,
++#endif
+ 	&lru_gen_min_ttl_attr.attr,
+ 	&lru_gen_enabled_attr.attr,
+ 	NULL
+@@ -6955,6 +7637,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 	};
+ 	bool skip_swap = false;
+ 	int prio = 0;
++#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
++	u64 reclaim_start;
++#endif
+ 
+ 	/*
+ 	 * scan_control uses s8 fields for order, priority, and reclaim_idx.
+@@ -6979,7 +7664,13 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 	trace_mm_vmscan_direct_reclaim_begin(order, sc.gfp_mask);
+ 	trace_android_vh_direct_reclaim_begin(&prio);
+ 
++#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
++	reclaim_start = ktime_get_ns();
++#endif
+ 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
++#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
++	rothko_account_reclaim(ktime_get_ns() - reclaim_start);
++#endif
+ 
+ 	trace_android_vh_direct_reclaim_end(prio);
+ 	trace_mm_vmscan_direct_reclaim_end(nr_reclaimed);
+@@ -7525,7 +8216,10 @@ restart:
  		goto restart;
  	}
  

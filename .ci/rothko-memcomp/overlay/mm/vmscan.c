@@ -22,6 +22,7 @@
 #include <linux/init.h>
 #include <linux/highmem.h>
 #include <linux/vmpressure.h>
+#include <linux/timekeeping.h>
 #include <linux/vmstat.h>
 #include <linux/file.h>
 #include <linux/writeback.h>
@@ -994,8 +995,68 @@ static bool lru_gen_set_refs(struct folio *folio, const vm_flags_t vm_flags)
 }
 #endif /* CONFIG_LRU_GEN */
 
+/*
+ * Inspired by Xiaomi mi_rmap_efficiency in KylinKernel 6070aee7a502.
+ * KG6 uses folios and a four-argument protection hook. Keep a local
+ * budget per shrink_folio_list() rather than modifying the hook ABI or
+ * borrowing android_vendor_data. Only background MGLRU gets this hint.
+ */
+#ifdef CONFIG_MI_RMAP_EFFICIENCY
+static unsigned int mi_rmap_threshold __read_mostly = 32;
+static atomic64_t mi_rmap_activated = ATOMIC64_INIT(0);
+static atomic64_t mi_rmap_kept = ATOMIC64_INIT(0);
+
+static unsigned int mi_rmap_begin(struct scan_control *sc)
+{
+	if (!current_is_kswapd() || !lru_gen_enabled() ||
+	    sc->priority < DEF_PRIORITY - 2 || sc->order ||
+	    !sc->may_unmap || !sc->may_swap || !sc->may_writepage ||
+	    sc->proactive || sc->hibernation_mode || cgroup_reclaim(sc))
+		return 0;
+
+	return READ_ONCE(mi_rmap_threshold);
+}
+
+static enum folio_references mi_rmap_check(struct folio *folio,
+					  unsigned int threshold,
+					  unsigned int *credit)
+{
+	int maps;
+
+	if (!threshold || folio_test_large(folio) ||
+	    !folio_is_file_lru(folio) || folio_test_anon(folio) ||
+	    folio_test_dirty(folio) || folio_test_writeback(folio))
+		return FOLIOREF_RECLAIM;
+
+	/* At most one deferral per 16 clean, mapped base pages. Never
+	 * accumulate unused credit across lists or spend it in a burst.
+	 */
+	maps = folio_mapcount(folio);
+	if (maps <= 0)
+		return FOLIOREF_RECLAIM;
+	if (*credit < 16)
+		++*credit;
+	if (*credit < 16 || (unsigned int)maps < threshold / 2)
+		return FOLIOREF_RECLAIM;
+
+	if ((unsigned int)maps >= threshold) {
+		*credit = 0;
+		atomic64_inc(&mi_rmap_activated);
+		return FOLIOREF_ACTIVATE;
+	}
+	if (folio_test_workingset(folio)) {
+		*credit = 0;
+		atomic64_inc(&mi_rmap_kept);
+		return FOLIOREF_KEEP;
+	}
+	return FOLIOREF_RECLAIM;
+}
+#endif
+
 static enum folio_references folio_check_references(struct folio *folio,
-						  struct scan_control *sc)
+						  struct scan_control *sc,
+						  unsigned int threshold,
+						  unsigned int *credit)
 {
 	int referenced_ptes, referenced_folio;
 	vm_flags_t vm_flags;
@@ -1008,6 +1069,12 @@ static enum folio_references folio_check_references(struct folio *folio,
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_MI_RMAP_EFFICIENCY
+	/* Preserve any existing vendor decision before applying the hint. */
+	ret = mi_rmap_check(folio, threshold, credit);
+	if (ret != FOLIOREF_RECLAIM)
+		return ret;
+#endif
 	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
 					   &vm_flags);
 
@@ -1439,6 +1506,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
 	LIST_HEAD(ret_folios);
 	LIST_HEAD(demote_folios);
 	unsigned int nr_reclaimed = 0, nr_demoted = 0;
+	unsigned int threshold = 0, credit = 0;
 	unsigned int pgactivate = 0;
 	bool do_demote_pass;
 	struct swap_iocb *plug = NULL;
@@ -1459,6 +1527,10 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
 	memset(stat, 0, sizeof(*stat));
 	cond_resched();
 	do_demote_pass = can_demote(pgdat->node_id, sc, memcg);
+#ifdef CONFIG_MI_RMAP_EFFICIENCY
+	if (!ignore_references && !do_demote_pass)
+		threshold = mi_rmap_begin(sc);
+#endif
 
 retry:
 	while (!list_empty(folio_list)) {
@@ -1639,7 +1711,8 @@ retry:
 		}
 
 		if (!ignore_references)
-			references = folio_check_references(folio, sc);
+			references = folio_check_references(folio, sc,
+							    threshold, &credit);
 
 		switch (references) {
 		case FOLIOREF_ACTIVATE:
@@ -6126,7 +6199,76 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
 
 static struct kobj_attribute lru_gen_enabled_attr = __ATTR_RW(enabled);
 
+#ifdef CONFIG_MI_RMAP_EFFICIENCY
+static ssize_t mi_mapcount_thres_show(struct kobject *kobj,
+				      struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(mi_rmap_threshold));
+}
+
+static ssize_t mi_mapcount_thres_store(struct kobject *kobj,
+				       struct kobj_attribute *attr,
+				       const char *buf, size_t len)
+{
+	unsigned int n;
+
+	if (kstrtouint(buf, 10, &n) || (n && (n < 16 || n > 4096)))
+		return -EINVAL;
+	WRITE_ONCE(mi_rmap_threshold, n);
+	return len;
+}
+
+static ssize_t mi_rmap_stats_show(struct kobject *kobj,
+				  struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "activate=%lld keep=%lld\n",
+			  (long long)atomic64_read(&mi_rmap_activated),
+			  (long long)atomic64_read(&mi_rmap_kept));
+}
+
+static struct kobj_attribute mi_mapcount_thres_attr = __ATTR_RW(mi_mapcount_thres);
+static struct kobj_attribute mi_rmap_stats_attr = __ATTR_RO(mi_rmap_stats);
+#endif
+
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+/*
+ * The 16 ms threshold is from Xiaomi mi_kernel_monitor. Count individual
+ * calls to global direct reclaim. This is wall time inside reclaim, not
+ * per-task attribution or a rolling window. No task pointers are retained.
+ */
+static atomic64_t rothko_dr_calls = ATOMIC64_INIT(0);
+static atomic64_t rothko_dr_ns = ATOMIC64_INIT(0);
+static atomic64_t rothko_dr_slow = ATOMIC64_INIT(0);
+
+static void rothko_account_reclaim(u64 elapsed)
+{
+	atomic64_inc(&rothko_dr_calls);
+	atomic64_add(elapsed, &rothko_dr_ns);
+	if (elapsed >= 16ULL * NSEC_PER_MSEC)
+		atomic64_inc(&rothko_dr_slow);
+}
+
+static ssize_t direct_reclaim_stats_show(struct kobject *kobj,
+					 struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "calls=%lld total_ns=%lld ge_16ms=%lld\n",
+			  (long long)atomic64_read(&rothko_dr_calls),
+			  (long long)atomic64_read(&rothko_dr_ns),
+			  (long long)atomic64_read(&rothko_dr_slow));
+}
+
+static struct kobj_attribute direct_reclaim_stats_attr =
+	__ATTR_RO(direct_reclaim_stats);
+#endif
+
 static struct attribute *lru_gen_attrs[] = {
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	&direct_reclaim_stats_attr.attr,
+#endif
+#ifdef CONFIG_MI_RMAP_EFFICIENCY
+	&mi_mapcount_thres_attr.attr,
+	&mi_rmap_stats_attr.attr,
+#endif
 	&lru_gen_min_ttl_attr.attr,
 	&lru_gen_enabled_attr.attr,
 	NULL
@@ -7495,6 +7637,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
 	};
 	bool skip_swap = false;
 	int prio = 0;
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	u64 reclaim_start;
+#endif
 
 	/*
 	 * scan_control uses s8 fields for order, priority, and reclaim_idx.
@@ -7519,7 +7664,13 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
 	trace_mm_vmscan_direct_reclaim_begin(order, sc.gfp_mask);
 	trace_android_vh_direct_reclaim_begin(&prio);
 
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	reclaim_start = ktime_get_ns();
+#endif
 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	rothko_account_reclaim(ktime_get_ns() - reclaim_start);
+#endif
 
 	trace_android_vh_direct_reclaim_end(prio);
 	trace_mm_vmscan_direct_reclaim_end(nr_reclaimed);

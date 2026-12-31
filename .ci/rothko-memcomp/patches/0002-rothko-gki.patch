@@ -1,5 +1,5 @@
 diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
-index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..528ac9328165252aa3d4be17ff6e62209022773a 100644
+index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..bb3628cfddf510d17cb0f64aa59b974fa19d6eb9 100644
 --- a/arch/arm64/configs/rothko_gki.fragment
 +++ b/arch/arm64/configs/rothko_gki.fragment
 @@ -1,7 +1,7 @@
@@ -11,7 +11,7 @@ index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..528ac9328165252aa3d4be17ff6e6220
  # ARCH_MEDIATEK also enables these unrelated MT8196 modules by default.
  # CONFIG_COMMON_CLK_MT8196_MFGCFG is not set
  # CONFIG_COMMON_CLK_MT8196_MMSYS is not set
-@@ -86,12 +86,22 @@ CONFIG_MTK_ROTHKO_LPM=y
+@@ -86,12 +86,24 @@ CONFIG_MTK_ROTHKO_LPM=y
  # The stock cgroups.json mounts the memory controller under /dev/memcg.
  CONFIG_MEMCG_V1=y
  
@@ -31,6 +31,8 @@ index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..528ac9328165252aa3d4be17ff6e6220
 +CONFIG_CRYPTO_ZSTD=y
 +CONFIG_CRYPTO_LZ4KD=y
 +CONFIG_MEMCOMP=y
++CONFIG_MI_RMAP_EFFICIENCY=y
++CONFIG_ROTHKO_RECLAIM_MONITOR=y
 +CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"
  # ZSMALLOC_CHAIN_SIZE=16 (reduces 4K zspage internal fragmentation from 5.7%/1.4% to 0.46%).
 -CONFIG_ZRAM=y

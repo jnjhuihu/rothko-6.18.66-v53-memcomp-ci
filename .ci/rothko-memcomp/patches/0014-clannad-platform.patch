@@ -1325,7 +1325,7 @@ index 156b227ff3b656a63446c35bf3063b45eaee6d12..3f9cd685d74cb70373a842e1382442a3
  	policy->governor_data = sg_policy;
  	sg_policy->tunables = tunables;
 diff --git a/scripts/setlocalversion b/scripts/setlocalversion
-index d18586c39a89fa203e90116930f3d7dc6baaec42..2c473656a250c33c9a937e63e71470b498aaeca2 100755
+index d18586c39a89fa203e90116930f3d7dc6baaec42..4c5547bb70128cfc14316e4d1455ed8ef13c2324 100755
 --- a/scripts/setlocalversion
 +++ b/scripts/setlocalversion
 @@ -192,6 +192,12 @@ if ! test -e ${objtree}/include/config/auto.conf; then
@@ -1335,7 +1335,7 @@ index d18586c39a89fa203e90116930f3d7dc6baaec42..2c473656a250c33c9a937e63e71470b4
 +# Keep the real patchlevel for Kbuild, report the selected board
 +# release verbatim even in an exported source tree without .git.
 +if test "$rothko_release" = "-CLANNAD-20270101"; then
-+	echo "6.18$rothko_release"
++	echo "${KERNELVERSION}${rothko_release}"
 +	exit 0
 +fi
  if test -n "$rothko_release"; then

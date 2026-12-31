@@ -1,6 +1,6 @@
 # Redmi K70 至尊版（rothko）CLANNAD GKI
 
-目标版本为 `6.18-CLANNAD-20270101`，基于 woaphone/android_kernel_xiaomi_rothko 的 android17-6.18-kg6 提交 `639b72a303c2fed092eb1ba62f61312a04464573`。实际 Linux 版本为 6.18.70。保留原来的 4 KiB 页、内置 KernelSU 和单镜像交付方式。仅在匹配设备上验证，完整备份原启动镜像和回退路径。构建通过只说明静态检查及编译通过。
+目标版本为 `6.18.70-CLANNAD-20270101`，基于 woaphone/android_kernel_xiaomi_rothko 的 android17-6.18-kg6 提交 `639b72a303c2fed092eb1ba62f61312a04464573`。实际 Linux 版本为 6.18.70。保留原来的 4 KiB 页、内置 KernelSU 和单镜像交付方式。仅在匹配设备上验证，完整备份原启动镜像和回退路径。构建通过只说明静态检查及编译通过。
 
 ## 变更
 
@@ -31,3 +31,15 @@ bash apply-and-build.sh /path/to/ws
 后台回收在 1024 个桶中查找压缩流前缀。完全一致的流共享引用，有差异的流必须节省超过 128 字节且解码后逐字节相同才能改用差分。前台回收、匹配冲突、资源紧张或收益不足时保留普通 LZ4KD 对象。索引不会单独持有对象。读回时校验压缩流，写回前恢复独立完整的压缩流。该实现仍需实机压力测试。
 
 启动后核对 `/sys/kernel/mm/memcomp/compressor`，应为 `lz4kds`。在内存压力下检查 `/sys/kernel/mm/memcomp/sddc` 的累计 aliases、deltas 和 errors。没有匹配时前两项可以为零。若 errors 增加，应立即停止测试并回退。启动参数 `memcomp.compressor=zstd` 可切换回原有压缩器，内核也保留初始化失败时的 zstd 后备路径。
+
+## 共享文件页与直接回收
+
+版本名保留实际补丁号，便于 KernelSU 管理器 v3.3.0 按三段数字识别内置模式。内核、模块和启动文件必须匹配。旧镜像及其模块应当一起保留用于回退。
+
+参考 DreamLin114514/KylinKernel_android_GKI5.15_kernel_common_Public 提交 6070aee7a502 的 mi_rmap_efficiency，在 6.18 上按 folio 重写。没有改变 Android 回调签名。以下属性位于 /sys/kernel/mm/lru_gen/ 。
+
+- mi_mapcount_thres 默认 32。写 0 会从下一批关闭保护，16 到 4096 可调整阈值。只有普通压力下的全局 kswapd 回收参与。已映射且干净的单页文件缓存每 16 页最多延后回收 1 页。映射数达到阈值时请求重新激活，达到半数且具有工作集标记时请求暂留。大页、匿名页、脏页、直接回收、受限内存组回收、紧急回收和降级迁移使用原路径。
+- mi_rmap_stats 是本次开机以来的 activate 与 keep 请求数。实际处置仍受内核其他逻辑约束。
+- direct_reclaim_stats 参考 MiCode/Xiaomi_Kernel_OpenSource 的 shuntian-x-oss 提交 9e766bdbc268 中 drivers/xiaomi/mi_kernel_monitor/mm/mem.c 的 16 毫秒阈值。只累计全局直接回收调用次数、回收阶段总纳秒数和单次至少 16 毫秒的次数，不含调用前的节流等待。没有移植按任务归因或滚动窗口。各计数独立采样，适合对比一段时间内的差值。
+
+这些改动仍需在 rothko 上对比实际后台留存、卡顿和耗电。不要将其他平台的硬件驱动或二进制模块混入此镜像。
