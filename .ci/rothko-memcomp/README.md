@@ -43,3 +43,9 @@ bash apply-and-build.sh /path/to/ws
 - direct_reclaim_stats 参考 MiCode/Xiaomi_Kernel_OpenSource 的 shuntian-x-oss 提交 9e766bdbc268 中 drivers/xiaomi/mi_kernel_monitor/mm/mem.c 的 16 毫秒阈值。只累计全局直接回收调用次数、回收阶段总纳秒数和单次至少 16 毫秒的次数，不含调用前的节流等待。没有移植按任务归因或滚动窗口。各计数独立采样，适合对比一段时间内的差值。
 
 这些改动仍需在 rothko 上对比实际后台留存、卡顿和耗电。不要将其他平台的硬件驱动或二进制模块混入此镜像。
+
+## N12 峰值 HDR 与息屏显示
+
+全休眠与 AOD 走不同路径。亮度为零时保留峰值标记，AOD 亮度指令又绕过普通背光回调。本版在进入 AOD 时仅对仍处于峰值 HDR 的面板发送一次已有的退出命令，随后再写 AOD 亮度。保持原厂亮度表、恢复亮度和指纹校准参数，后续有效 HDR 亮度可重新进入峰值。
+
+在 disp-DSI-0 设备下只读 n12_state。aod_peak_exits 是本次开机从峰值进入 AOD 时请求退出的次数。普通 SDR 或全休眠路径不会递增。各字段仅是软件状态，不能确认面板已执行命令。用两种 N12 变体的回调模拟检查了 5,760 组 AOD 组合，包括重复进入、恢复正常亮度与再次进入 HDR。偏色、闪屏、指纹和功耗须在实机验证。

@@ -421,6 +421,7 @@ jobs:
           grep -Fx 'CONFIG_CRYPTO_LZ4KD=y' config.effective
           grep -Fx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"' config.effective
           grep -aFq 'lz4kd-scomp' Image
+          grep -aFq 'aod_peak_exits=%u' Image
           grep -aFq 'hw_done=%d hw_status=%d' Image
           grep -aFq 'rothko: IORap2 V3 launch recorder ready' Image
           grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
@@ -431,7 +432,7 @@ jobs:
             grep -Fx "CONFIG_$option=y" config.effective
           done
           printf '6.18.70-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'memcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
+          printf 'n12_aod_peak_exit=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
