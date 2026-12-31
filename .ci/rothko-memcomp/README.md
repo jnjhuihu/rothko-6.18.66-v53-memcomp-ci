@@ -62,22 +62,7 @@ bash apply-and-build.sh /path/to/ws
 
 仅在后台回收匹配成功时跳过完整压缩流的临时分配。差分节省超过 128 字节并通过全流读回比对后才提交。普通分配期间不持匹配工作区锁，建立基页时重新检查槽位。只读 /sys/kernel/mm/memcomp/sddc_skipped_bytes 为避免的临时压缩流累计字节数，含差分转换前的原始压缩长度，不等于常驻内存降幅。stat 的计费语义保持不变。
 
-## ZMS 压缩写回（4 KiB 试验版）
-
-参考 [whitewhale0612 的 Crystal HybridSwap v3.5](https://github.com/whitewhale0612/android_kernel_common_oneplus_sm8750-C16/tree/cdb8a029f30b8cd4fa56d05af3766f09abeb3a28/drivers/crystalfrostwork/crystal_hybridswap) 的 zms.h、zms.c、core.c 和 crystal_hybridswap_internal.h。这个版本有源代码。默认分支后来只保留了文档。
-
-现有 memcomp 已支持顺序合块与共享 swap 缓存。新路径适配了 16 字节大小分组、33% / 66% 占用率分级、优先填满、分批写入以及写回限制。每批最多同时保留四个未提交块，每个块至多 16 个对象。按实际长度保存，不补齐到大小组。只剩一个压缩对象也保留压缩流，整页原始数据独占一块。复用受写回锁保护的 4 KiB 工作区。真实读写经原有 swap 和 swapcache，只有写成功且快照仍匹配时才转交所有权。失败时回滚，原压缩数据仍可用。SDDC 引用和差分必须先还原为独立压缩流。已提交块不会被改写。
-
-保留原有回收门槛。需要有可用的 swap 设备或文件，压力达到条件后才会产生写回。未启用 Crystal 私有 zram、跨块对象、驻留脏块缓存、显式 batch-in、SDDC 原生指针落盘或一加的 WebUI。手机未测，先保留可用的回退镜像。此版本沿用独立的 LZ4KDS 实现，上游 v3.5 记录过该算法的稳定性问题。
-
-启动参数 memcomp.zms=0 恢复旧写回策略。以下接口位于 /sys/kernel/mm/memcomp/，每次改设置前可先读取当前值。
-
-- zms_enabled 默认为 1。写 0 只改变后续写回，已有块仍按各自的格式读取。关闭后不执行 ZMS 配额和退避，原路径仍可写 swap。KUnit 测试配置默认沿用旧策略。
-- zms_quota_day 为每 24 小时的写回字节上限。默认 0 表示不限。非零至少 4096，按整块向下取整。窗口随开机时间计算，含休眠，重启后清空。修改上限不清零本窗口的计数。只统计本路径提交的块，包括最终失败的提交。
-- zms_life_level 默认为 0。用户空间可指定 0 到 3 档，非零配额分别使用 100%、75%、50%、10%。该档位不会自动读取 UFS 健康信息。折算不足一块时本窗口不再写入。
-- zms_stat 的 blocks、objects、compressed、shared、payload_bytes 分别为累计提交块数、对象数、压缩对象数、多对象共享块数及有效载荷字节。每个提交块为 4096 字节，不能换算成闪存芯片的实际写入量。quota_skips 和 backoff_skips 统计跳过次数。遇到设备空间不足、设备不可用或 I/O 错误时按 5、10、20、40、60 秒退避，成功回收后恢复。errors 统计触发退避的回合。packed_reads、cached、read_errors 覆盖两条策略的压缩块缺页读回，含缓存命中子集，独立于 sddc 的内存流校验计数。
-
-在同一设备上分别对比开关两种状态下的冷启动与后台切换、内存压力、swap 使用和功耗。若 sddc 中 errors、zms_stat 中 read_errors 增加，或出现应用闪退、软重启，停止测试，保留故障记录并退回已验证版本。
+压缩池可以在没有启用 swap 的情况下独立工作。保留 memcomp 原有的标准 swap 支持，不创建或启用交换设备。压缩池和实际内存都不足时，系统仍需要回收页面或结束进程。
 
 ## MT6989 内置优化与开关
 

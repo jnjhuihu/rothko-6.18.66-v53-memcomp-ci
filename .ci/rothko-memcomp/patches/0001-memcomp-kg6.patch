@@ -4499,10 +4499,10 @@ index 569bc5d1e541a645cc62711ecaa413e8b8479fca..eaf16b94db2c92097388749e1ba89f13
  				nr_swap -= nr;
 diff --git a/mm/memcomp.c b/mm/memcomp.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ad7a034d2045bec9a30972b4b9a9073ff43efba
+index 0000000000000000000000000000000000000000..54df7950164cc03b5a91ec072b864d84518182fe
 --- /dev/null
 +++ b/mm/memcomp.c
-@@ -0,0 +1,6201 @@
+@@ -0,0 +1,6184 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * memcomp - direct in-memory compression for reclaimed pages.
@@ -8153,10 +8153,14 @@ index 0000000000000000000000000000000000000000..3ad7a034d2045bec9a30972b4b9a9073
 + * Writeback: cold payloads leave the pool for real swap slots, and each
 + * slot is written in whichever form costs the device less.
 + *
-+ * ZMS groups cold compressed objects across several open slots on 4K
-+ * builds. Even one compressed stream may be stored directly. With ZMS
-+ * off, the single open page is sealed on overflow and a lone payload is
-+ * decompressed for writeback. Both use the same tagged backing format.
++ * Consecutive cold payloads are gathered into one open page.  When the
++ * next one does not fit, the page is closed: if it gathered two or more,
++ * their compressed bytes go out back to back in one slot; if it gathered
++ * only one, that one is decompressed and written as its original page,
++ * exactly as a raw writeback would.  So a slot is only ever packed when
++ * packing saves a whole slot, and a packed slot is never worse than the
++ * raw pages it replaces: the write is the same one page, and a fault on
++ * it is the same one-page read plus a decompression.
 + *
 + * The slot's swap count is its reference count - each entry living in it
 + * owns one - so nothing describes a packed slot beyond the entries
@@ -8390,8 +8394,6 @@ index 0000000000000000000000000000000000000000..3ad7a034d2045bec9a30972b4b9a9073
 +	folio_lock(folio);
 +	if (!folio_test_uptodate(folio)) {
 +		memcomp_drop_swapcache_folio(folio, false);
-+		if (packed)
-+			atomic64_inc(&mc16_zms_read_errors);
 +		memcomp_debug_inc(&memcomp_swapped_read_error);
 +		return -EIO;
 +	}
@@ -8402,15 +8404,6 @@ index 0000000000000000000000000000000000000000..3ad7a034d2045bec9a30972b4b9a9073
 +	src = kmap_local_folio(folio, 0);
 +	ret = memcomp_decode_slot(src, packed, off, length, dst);
 +	kunmap_local(src);
-+	if (packed) {
-+		if (ret) {
-+			atomic64_inc(&mc16_zms_read_errors);
-+		} else {
-+			atomic64_inc(&mc16_zms_reads);
-+			if (!allocated)
-+				atomic64_inc(&mc16_zms_hits);
-+		}
-+	}
 +	if (ret)
 +		memcomp_debug_inc(&memcomp_swapped_read_error);
 +
@@ -10658,17 +10651,7 @@ index 0000000000000000000000000000000000000000..3ad7a034d2045bec9a30972b4b9a9073
 +	__ATTR_RO(execution_events);
 +#endif
 +
-+#ifdef CONFIG_SWAP
-+#include "memcomp/zms_sysfs.h"
-+#endif
-+
 +static struct attribute *memcomp_attrs[] = {
-+#ifdef CONFIG_SWAP
-+	&zms_enabled_attr.attr,
-+	&zms_quota_day_attr.attr,
-+	&zms_life_level_attr.attr,
-+	&zms_stat_attr.attr,
-+#endif
 +	&stat_attr.attr,
 +	&compressor_attr.attr,
 +#ifdef CONFIG_CRYPTO_LZ4KD
@@ -11945,10 +11928,10 @@ index 0000000000000000000000000000000000000000..c7e2ba516eb02597064492eee175b862
 +#endif /* _MM_MEMCOMP_DEFRAG_H */
 diff --git a/mm/memcomp/drain.h b/mm/memcomp/drain.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..69a6832384fe7e94542ef68f10fd316b547b891e
+index 0000000000000000000000000000000000000000..3c85f7d894f908a02547512f26e8b63109d527f4
 --- /dev/null
 +++ b/mm/memcomp/drain.h
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,83 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_DRAIN_H
 +#define _MM_MEMCOMP_DRAIN_H
@@ -11963,17 +11946,8 @@ index 0000000000000000000000000000000000000000..69a6832384fe7e94542ef68f10fd316b
 +			   int *write_retp, bool *attemptedp)
 +{
 +	unsigned long scanned = 0;
-+	int gate;
 +
 +	lockdep_assert_held(&memcomp_writeback_lock);
-+	/* Drain an existing open batch with the layout that owns it. */
-+	if (!mc16_writeback_members_used && !mc16_writeback_batch_used) {
-+		gate = mc16_zms_begin(ktime_get_boottime_seconds());
-+		if (gate) {
-+			*write_retp = gate;
-+			return 0;
-+		}
-+	}
 +	while (scanned < limit) {
 +		struct mc16_writeback_member staged = { };
 +		struct memcomp_ref ref;
@@ -12037,7 +12011,6 @@ index 0000000000000000000000000000000000000000..69a6832384fe7e94542ef68f10fd316b
 +		if (ret == -ENOSPC)
 +			memcomp_reclaim_writeback_stop(nid);
 +	}
-+	mc16_zms_end(*write_retp, *freedp, ktime_get_boottime_seconds());
 +	return scanned;
 +}
 +#endif /* CONFIG_SWAP */
@@ -36989,10 +36962,10 @@ index 0000000000000000000000000000000000000000..5dc421a4c5c96cd5a5e6cad5f19fb309
 +#endif /* _MM_MEMCOMP_TESTS_STORE_TRANSACTION_TEST_H */
 diff --git a/mm/memcomp/tests/suite.h b/mm/memcomp/tests/suite.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..72d363cb101ec65a1d809dbef2dce5d046ede143
+index 0000000000000000000000000000000000000000..42c5099cdcbfc5f772ef3caaf578816dfe4f92b6
 --- /dev/null
 +++ b/mm/memcomp/tests/suite.h
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,693 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _MM_MEMCOMP_TESTS_SUITE_H
 +#define _MM_MEMCOMP_TESTS_SUITE_H
@@ -37040,7 +37013,6 @@ index 0000000000000000000000000000000000000000..72d363cb101ec65a1d809dbef2dce5d0
 +#include "cache_xarray_race_test.h"
 +#include "migrate_test.h"
 +#include "writeback_batch_test.h"
-+#include "zms_test.h"
 +#include "drain_test.h"
 +#include "swapoff_walk_test.h"
 +#include "defrag_test.h"
@@ -37556,7 +37528,6 @@ index 0000000000000000000000000000000000000000..72d363cb101ec65a1d809dbef2dce5d0
 +#if defined(CONFIG_MEMCG) && defined(CONFIG_MEMCOMP_DEBUG_STATS)
 +	KUNIT_CASE(memcomp_test_anon_store_cross_node_refresh),
 +#endif
-+	KUNIT_CASE(memcomp_test_zms_candidates),
 +	KUNIT_CASE(memcomp_test_wbb_raw),
 +	KUNIT_CASE(memcomp_test_wbb_unpacked_compressed),
 +	KUNIT_CASE(memcomp_test_wbb_packed),
@@ -47036,45 +47007,6 @@ index 0000000000000000000000000000000000000000..845d6ac29c3f650b19c9d3f13bafe610
 +#endif /* CONFIG_MEMCG */
 +
 +#endif /* _MM_MEMCOMP_TESTS_ZERO_TEST_H */
-diff --git a/mm/memcomp/tests/zms_test.h b/mm/memcomp/tests/zms_test.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..baf821c3592d60797d52528741bf4d092a256c8b
---- /dev/null
-+++ b/mm/memcomp/tests/zms_test.h
-@@ -0,0 +1,33 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+#ifndef _MM_MEMCOMP_ZMS_TEST_H
-+#define _MM_MEMCOMP_ZMS_TEST_H
-+
-+#if defined(CONFIG_MEMCG) && defined(CONFIG_SWAP)
-+static void memcomp_test_zms_candidates(struct kunit *test)
-+{
-+	struct mc16_zms_block *a = &mc16_zms_blocks[0];
-+	struct mc16_zms_block *b = &mc16_zms_blocks[1];
-+
-+	KUNIT_EXPECT_EQ(test, mc16_zms_class(1), 0U);
-+	KUNIT_EXPECT_EQ(test, mc16_zms_class(16), 0U);
-+	KUNIT_EXPECT_EQ(test, mc16_zms_class(17), 1U);
-+
-+	mutex_lock(&memcomp_writeback_lock);
-+	if (mc16_writeback_members_used || mc16_zms_active) {
-+		mutex_unlock(&memcomp_writeback_lock);
-+		kunit_skip(test, "busy writer");
-+		return;
-+	}
-+	*a = (struct mc16_zms_block) { .nr = 1, .bytes = PAGE_SIZE - 512 };
-+	*b = (struct mc16_zms_block) { .nr = 1, .bytes = PAGE_SIZE / 2 };
-+	KUNIT_EXPECT_PTR_EQ(test, mc16_zms_pick(512), a);
-+	KUNIT_EXPECT_PTR_EQ(test, mc16_zms_pick(513), b);
-+	KUNIT_EXPECT_PTR_EQ(test, mc16_zms_pick(PAGE_SIZE - 1), b + 1);
-+	a->nr = MEMCOMP_WRITEBACK_PACK_MAX;
-+	KUNIT_EXPECT_PTR_EQ(test, mc16_zms_pick(1), b);
-+	*a = (struct mc16_zms_block) { };
-+	*b = (struct mc16_zms_block) { };
-+	mutex_unlock(&memcomp_writeback_lock);
-+}
-+#endif
-+#endif
 diff --git a/mm/memcomp/workingset_load.h b/mm/memcomp/workingset_load.h
 new file mode 100644
 index 0000000000000000000000000000000000000000..f939a2d396ae4eb285ef782d771d7ea1e416b21d
@@ -47387,10 +47319,10 @@ index 0000000000000000000000000000000000000000..598ba2b4fbe85de2057672a61f6f321f
 +#endif /* _MM_MEMCOMP_WRITEBACK_H */
 diff --git a/mm/memcomp/writeback_batch.h b/mm/memcomp/writeback_batch.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe6559b64c
+index 0000000000000000000000000000000000000000..1d7c15a284022f834578c642c24aa6957ba3a3cb
 --- /dev/null
 +++ b/mm/memcomp/writeback_batch.h
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,423 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_WRITEBACK_BATCH_H
 +#define _MM_MEMCOMP_WRITEBACK_BATCH_H
@@ -47444,9 +47376,6 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +static unsigned int mc16_writeback_members_used;
 +static unsigned int mc16_writeback_open_first;
 +static unsigned int mc16_writeback_open_bytes;
-+static bool mc16_zms_active;
-+/* Only W's owner uses this scratch and only before handing off the folio. */
-+static u8 mc16_writeback_scratch[PAGE_SIZE] __aligned(PAGE_SIZE);
 +
 +/* Test seams preserve the production allocator, submit and backing APIs. */
 +static int mc16_writeback_folio_alloc(struct folio **folio, swp_entry_t *swap)
@@ -47601,12 +47530,12 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +		.sync_mode = WB_SYNC_NONE,
 +	};
 +	struct mc16_writeback_slot *s;
-+	bool packed;
++	bool packed = nr > 1;
 +	unsigned int off = 0, i;
 +	struct folio *folio;
 +	swp_entry_t swap;
 +	void *dst;
-+	u8 *local_copy = mc16_writeback_scratch;
++	u8 *local_copy;
 +	int ret;
 +
 +	lockdep_assert_held(&memcomp_writeback_lock);
@@ -47615,14 +47544,14 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +			 first > mc16_writeback_members_used ||
 +			 nr > mc16_writeback_members_used - first))
 +		return -EIO;
-+	/* A standalone compressed stream is also a valid packed image.
-+	 * Readers use the saved packed bit even after policy is disabled.
-+	 */
-+	packed = nr > 1 || (mc16_zms_active &&
-+			    mc16_writeback_members[first].length < PAGE_SIZE);
++	local_copy = kmalloc(PAGE_SIZE, GFP_KERNEL);
++	if (!local_copy)
++		return -ENOMEM;
 +	ret = mc16_writeback_folio_alloc(&folio, &swap);
-+	if (ret)
++	if (ret) {
++		kfree(local_copy);
 +		return ret;
++	}
 +
 +	dst = kmap_local_folio(folio, 0);
 +	for (i = first; i < first + nr; i++) {
@@ -47681,6 +47610,7 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +	if (ret) {
 +		memcomp_drop_swapcache_folio(folio, false);
 +		memcomp_slot_put(swap);
++		kfree(local_copy);
 +		return ret;
 +	}
 +
@@ -47694,10 +47624,9 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +	};
 +	if (packed)
 +		memcomp_debug_inc(&memcomp_writeback_packed_slots);
++	kfree(local_copy);
 +	return 0;
 +}
-+
-+#include "zms.h"
 +
 +static int mc16_writeback_close_open(void)
 +{
@@ -47736,8 +47665,6 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +		ret = -ENOBUFS;
 +		goto abort;
 +	}
-+	if (mc16_zms_active)
-+		return mc16_zms_stage(staged);
 +	nr = mc16_writeback_members_used - mc16_writeback_open_first;
 +	if (!memcomp_writeback_pack_fits(nr, mc16_writeback_open_bytes,
 +					 staged->length)) {
@@ -47769,7 +47696,7 @@ index 0000000000000000000000000000000000000000..7c3e9a12ef498b9529a6c4b0807fc0fe
 +	int ret;
 +
 +	lockdep_assert_held(&memcomp_writeback_lock);
-+	ret = mc16_zms_active ? mc16_zms_flush() : mc16_writeback_close_open();
++	ret = mc16_writeback_close_open();
 +	if (memcomp_writeback_plugged) {
 +		swap_write_unplug(memcomp_writeback_plugged);
 +		memcomp_writeback_plugged = NULL;
@@ -48211,383 +48138,6 @@ index 0000000000000000000000000000000000000000..43be6b5b83554069896c67b0535dd9be
 +	return 0;
 +}
 +#endif /* _MM_MEMCOMP_ZERO_LOAD_H */
-diff --git a/mm/memcomp/zms.h b/mm/memcomp/zms.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..f7cb162d1f4069aa1265c4f1c6ca97628f1a0fd7
---- /dev/null
-+++ b/mm/memcomp/zms.h
-@@ -0,0 +1,260 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+#ifndef _MM_MEMCOMP_ZMS_H
-+#define _MM_MEMCOMP_ZMS_H
-+
-+/*
-+ * Port of Crystal HybridSwap v3.5's size classes, fullness selection,
-+ * store batching and write limits to memcomp. See drivers/crystalfrostwork/
-+ * crystal_hybridswap/{zms.[ch],core.c} at whitewhale0612 cdb8a029f30b.
-+ *
-+ * A block here is one immutable swap folio. Only unpublished blocks may
-+ * accept more objects. Keep offsets byte-exact, so different size classes
-+ * can use leftover space without padding. Existing slot guards replace
-+ * Crystal's handle map and each committed member owns a swap reference.
-+ * All writer state is serialized by memcomp_writeback_lock (W).
-+ */
-+#define MC16_ZMS_OPEN		4
-+#define MC16_ZMS_ALIGN		16U
-+#define MC16_ZMS_DAY		86400ULL
-+
-+struct mc16_zms_block {
-+	unsigned int first;
-+	unsigned int nr;
-+	unsigned int bytes;
-+	unsigned int size_class;
-+};
-+
-+static struct mc16_zms_block mc16_zms_blocks[MC16_ZMS_OPEN];
-+
-+static struct {
-+	bool enabled;
-+	unsigned int life;
-+	unsigned int delay;
-+	u64 retry_at;
-+	u64 quota;
-+	u64 window;
-+	u64 used;
-+	u64 blocks;
-+	u64 objects;
-+	u64 compressed;
-+	u64 packed;
-+	u64 payload;
-+	u64 quota_skips;
-+	u64 backoff_skips;
-+	u64 errors;
-+} mc16_zms = {
-+	.enabled = PAGE_SHIFT == 12 && !IS_ENABLED(CONFIG_MEMCOMP_KUNIT_TEST),
-+};
-+
-+static atomic64_t mc16_zms_reads = ATOMIC64_INIT(0);
-+static atomic64_t mc16_zms_hits = ATOMIC64_INIT(0);
-+static atomic64_t mc16_zms_read_errors = ATOMIC64_INIT(0);
-+
-+static int __init mc16_zms_setup(char *str)
-+{
-+	bool value;
-+
-+	if (PAGE_SHIFT == 12 && !kstrtobool(str, &value))
-+		mc16_zms.enabled = value;
-+	return 1;
-+}
-+__setup("memcomp.zms=", mc16_zms_setup);
-+
-+/* Same tiers as crystal_hybridswap_dev_life_quota_percent(). No UFS
-+ * information is guessed. Userspace may supply a tier on this platform.
-+ */
-+static u64 mc16_zms_quota_blocks(void)
-+{
-+	static const unsigned int percent[] = { 100, 75, 50, 10 };
-+
-+	return (mc16_zms.quota >> PAGE_SHIFT) * percent[mc16_zms.life] / 100;
-+}
-+
-+static void mc16_zms_refresh(u64 now)
-+{
-+	if (now - mc16_zms.window >= MC16_ZMS_DAY) {
-+		mc16_zms.window = now;
-+		mc16_zms.used = 0;
-+	}
-+}
-+
-+static bool mc16_zms_over_quota(unsigned int pending)
-+{
-+	return mc16_zms.quota &&
-+	       mc16_zms.used + pending >= mc16_zms_quota_blocks();
-+}
-+
-+/* Gate only new writeback. Reads, swapoff, and in-flight completions
-+ * never depend on a policy switch, free quota, or the retry timer.
-+ */
-+static int mc16_zms_begin(u64 now)
-+{
-+	if (!mc16_zms.enabled)
-+		return 0;
-+	mc16_zms_refresh(now);
-+	if (now < mc16_zms.retry_at) {
-+		mc16_zms.backoff_skips++;
-+		return -EAGAIN;
-+	}
-+	if (mc16_zms_over_quota(0)) {
-+		mc16_zms.quota_skips++;
-+		return -EDQUOT;
-+	}
-+	mc16_zms_active = true;
-+	return 0;
-+}
-+
-+static void mc16_zms_end(int ret, unsigned long freed, u64 now)
-+{
-+	if (!mc16_zms_active)
-+		return;
-+	mc16_zms_active = false;
-+	if (ret == -ENOSPC || ret == -ENODEV || ret == -ENXIO ||
-+	    ret == -EOPNOTSUPP || ret == -EIO) {
-+		mc16_zms.errors++;
-+		mc16_zms.delay = mc16_zms.delay ?
-+			min_t(unsigned int, mc16_zms.delay * 2, 60) : 5;
-+		mc16_zms.retry_at = now + mc16_zms.delay;
-+	} else if (freed) {
-+		mc16_zms.delay = 0;
-+		mc16_zms.retry_at = 0;
-+	}
-+}
-+
-+/* Adapt zms_size_to_class() and zms_block_fullness() to actual bytes. */
-+static unsigned int mc16_zms_class(unsigned int len)
-+{
-+	return (len - 1) / MC16_ZMS_ALIGN;
-+}
-+
-+static unsigned int mc16_zms_rank(const struct mc16_zms_block *b,
-+				  unsigned int size_class)
-+{
-+	unsigned int pct = b->bytes * 100U / PAGE_SIZE;
-+	unsigned int group = pct <= 33 ? 0 : pct <= 66 ? 1 : 2;
-+
-+	/* Prefer the same size class within a fullness group. */
-+	return (group * 2 + (b->size_class == size_class)) * PAGE_SIZE +
-+		b->bytes;
-+}
-+
-+/* Prefer filling a live batch block to opening another. If none fit,
-+ * seal the fullest block first, leaving smaller holes available to fill.
-+ */
-+static struct mc16_zms_block *mc16_zms_pick(unsigned int len)
-+{
-+	struct mc16_zms_block *best = NULL, *empty = NULL;
-+	struct mc16_zms_block *fullest = &mc16_zms_blocks[0];
-+	unsigned int i, rank = 0;
-+
-+	for (i = 0; i < ARRAY_SIZE(mc16_zms_blocks); i++) {
-+		struct mc16_zms_block *b = &mc16_zms_blocks[i];
-+		unsigned int score;
-+
-+		if (!b->nr) {
-+			if (!empty)
-+				empty = b;
-+			continue;
-+		}
-+		if (b->bytes > fullest->bytes)
-+			fullest = b;
-+		if (!memcomp_writeback_pack_fits(b->nr, b->bytes, len))
-+			continue;
-+		score = mc16_zms_rank(b, mc16_zms_class(len));
-+		if (!best || score > rank) {
-+			best = b;
-+			rank = score;
-+		}
-+	}
-+	return best ?: (empty ?: fullest);
-+}
-+
-+/* A block owns its staging guards until submit transfers them to the
-+ * completion batch. Failed preparation rolls back just these members.
-+ */
-+static int mc16_zms_seal(struct mc16_zms_block *b, int error)
-+{
-+	unsigned int i;
-+
-+	if (!b->nr)
-+		return error;
-+	if (!error)
-+		error = mc16_writeback_write_slot(b->first, b->nr);
-+	if (error) {
-+		for (i = 0; i < b->nr; i++)
-+			mc16_writeback_stage_abort(&mc16_writeback_members[b->first + i]);
-+	} else {
-+		/* Count actual submissions, including later failed I/O. */
-+		mc16_zms.used++;
-+		mc16_zms.blocks++;
-+		mc16_zms.objects += b->nr;
-+		mc16_zms.payload += b->bytes;
-+		if (b->nr > 1)
-+			mc16_zms.packed++;
-+		if (b->nr > 1 || b->bytes < PAGE_SIZE)
-+			mc16_zms.compressed += b->nr;
-+	}
-+	*b = (struct mc16_zms_block) { };
-+	return error;
-+}
-+
-+static int mc16_zms_flush(void)
-+{
-+	unsigned int i;
-+	int ret = 0;
-+
-+	for (i = 0; i < ARRAY_SIZE(mc16_zms_blocks); i++)
-+		ret = mc16_zms_seal(&mc16_zms_blocks[i], ret);
-+	return ret;
-+}
-+
-+static int mc16_zms_stage(struct mc16_writeback_member *staged)
-+{
-+	struct mc16_zms_block raw = { };
-+	struct mc16_zms_block *b;
-+	unsigned int len = staged->length;
-+	int ret;
-+
-+	if (WARN_ON_ONCE(!len || len > PAGE_SIZE)) {
-+		ret = -EIO;
-+		goto abort;
-+	}
-+	/* Incompressible pages never displace a partial block. */
-+	b = len == PAGE_SIZE ? &raw : mc16_zms_pick(len);
-+	if (b->nr && !memcomp_writeback_pack_fits(b->nr, b->bytes, len)) {
-+		ret = mc16_zms_seal(b, 0);
-+		if (ret)
-+			goto abort;
-+	}
-+	if (!b->nr) {
-+		unsigned int reserved = mc16_writeback_members_used /
-+					MEMCOMP_WRITEBACK_PACK_MAX;
-+
-+		if (WARN_ON_ONCE(reserved >= MEMCOMP_WRITEBACK_BATCH ||
-+				 reserved < mc16_writeback_batch_used)) {
-+			ret = -ENOBUFS;
-+			goto abort;
-+		}
-+		if (mc16_zms_over_quota(reserved - mc16_writeback_batch_used)) {
-+			mc16_zms.quota_skips++;
-+			ret = -EDQUOT;
-+			goto abort;
-+		}
-+		/* One disjoint range per physical slot, including open slots.
-+		 * No allocation or relocation of a guard during reclaim.
-+		 */
-+		b->first = mc16_writeback_members_used;
-+		mc16_writeback_members_used += MEMCOMP_WRITEBACK_PACK_MAX;
-+		b->size_class = mc16_zms_class(len);
-+	}
-+	mc16_writeback_members[b->first + b->nr++] = *staged;
-+	*staged = (struct mc16_writeback_member) { };
-+	b->bytes += len;
-+	if (b->bytes == PAGE_SIZE || b->nr == MEMCOMP_WRITEBACK_PACK_MAX)
-+		return mc16_zms_seal(b, 0);
-+	return 0;
-+abort:
-+	mc16_writeback_stage_abort(staged);
-+	return ret;
-+}
-+#endif
-diff --git a/mm/memcomp/zms_sysfs.h b/mm/memcomp/zms_sysfs.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..007afb44a63c02167ed43824dc43c75404224efd
---- /dev/null
-+++ b/mm/memcomp/zms_sysfs.h
-@@ -0,0 +1,105 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+#ifndef _MM_MEMCOMP_ZMS_SYSFS_H
-+#define _MM_MEMCOMP_ZMS_SYSFS_H
-+
-+/* All stores take W, so a switch never splits a claim/submit/settle pass. */
-+static ssize_t zms_enabled_show(struct kobject *kobj,
-+				struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%u\n", (unsigned int)READ_ONCE(mc16_zms.enabled));
-+}
-+
-+static ssize_t zms_enabled_store(struct kobject *kobj,
-+				 struct kobj_attribute *attr,
-+				 const char *buf, size_t count)
-+{
-+	bool value;
-+	int ret = kstrtobool(buf, &value);
-+
-+	if (ret)
-+		return ret;
-+	if (value && PAGE_SHIFT != 12)
-+		return -EOPNOTSUPP;
-+	mutex_lock(&memcomp_writeback_lock);
-+	WRITE_ONCE(mc16_zms.enabled, value);
-+	mutex_unlock(&memcomp_writeback_lock);
-+	return count;
-+}
-+static struct kobj_attribute zms_enabled_attr = __ATTR_RW(zms_enabled);
-+
-+static ssize_t zms_quota_day_show(struct kobject *kobj,
-+				  struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%llu\n", (u64)READ_ONCE(mc16_zms.quota));
-+}
-+
-+static ssize_t zms_quota_day_store(struct kobject *kobj,
-+				   struct kobj_attribute *attr,
-+				   const char *buf, size_t count)
-+{
-+	unsigned long long value;
-+	int ret = kstrtoull(buf, 10, &value);
-+
-+	if (ret)
-+		return ret;
-+	if (value && value < PAGE_SIZE)
-+		return -EINVAL;
-+	mutex_lock(&memcomp_writeback_lock);
-+	WRITE_ONCE(mc16_zms.quota, value);
-+	mutex_unlock(&memcomp_writeback_lock);
-+	return count;
-+}
-+static struct kobj_attribute zms_quota_day_attr = __ATTR_RW(zms_quota_day);
-+
-+static ssize_t zms_life_level_show(struct kobject *kobj,
-+				   struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%u\n", READ_ONCE(mc16_zms.life));
-+}
-+
-+static ssize_t zms_life_level_store(struct kobject *kobj,
-+				    struct kobj_attribute *attr,
-+				    const char *buf, size_t count)
-+{
-+	unsigned int value;
-+	int ret = kstrtouint(buf, 10, &value);
-+
-+	if (ret)
-+		return ret;
-+	if (value > 3)
-+		return -EINVAL;
-+	mutex_lock(&memcomp_writeback_lock);
-+	WRITE_ONCE(mc16_zms.life, value);
-+	mutex_unlock(&memcomp_writeback_lock);
-+	return count;
-+}
-+static struct kobj_attribute zms_life_level_attr = __ATTR_RW(zms_life_level);
-+
-+static ssize_t zms_stat_show(struct kobject *kobj,
-+			     struct kobj_attribute *attr, char *buf)
-+{
-+	u64 now;
-+	ssize_t len;
-+
-+	mutex_lock(&memcomp_writeback_lock);
-+	now = ktime_get_boottime_seconds();
-+	mc16_zms_refresh(now);
-+	len = sysfs_emit(buf,
-+		"enabled=%u blocks=%llu objects=%llu compressed=%llu shared=%llu payload_bytes=%llu\n"
-+		"quota_bytes=%llu life=%u limit_blocks=%llu used_blocks=%llu quota_skips=%llu\n"
-+		"retry_sec=%llu backoff_skips=%llu errors=%llu\n"
-+		"packed_reads=%lld cached=%lld read_errors=%lld\n",
-+		(unsigned int)mc16_zms.enabled, mc16_zms.blocks, mc16_zms.objects,
-+		mc16_zms.compressed, mc16_zms.packed, mc16_zms.payload,
-+		mc16_zms.quota, mc16_zms.life, mc16_zms_quota_blocks(),
-+		mc16_zms.used, mc16_zms.quota_skips,
-+		mc16_zms.retry_at > now ? mc16_zms.retry_at - now : 0,
-+		mc16_zms.backoff_skips, mc16_zms.errors,
-+		(long long)atomic64_read(&mc16_zms_reads),
-+		(long long)atomic64_read(&mc16_zms_hits),
-+		(long long)atomic64_read(&mc16_zms_read_errors));
-+	mutex_unlock(&memcomp_writeback_lock);
-+	return len;
-+}
-+static struct kobj_attribute zms_stat_attr = __ATTR_RO(zms_stat);
-+#endif
 diff --git a/mm/memcomp_rmap.h b/mm/memcomp_rmap.h
 new file mode 100644
 index 0000000000000000000000000000000000000000..c7bd333bc485c712552fba614c0ffe69b7135061

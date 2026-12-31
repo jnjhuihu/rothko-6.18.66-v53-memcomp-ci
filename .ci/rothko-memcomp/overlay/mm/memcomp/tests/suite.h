@@ -45,7 +45,6 @@
 #include "cache_xarray_race_test.h"
 #include "migrate_test.h"
 #include "writeback_batch_test.h"
-#include "zms_test.h"
 #include "drain_test.h"
 #include "swapoff_walk_test.h"
 #include "defrag_test.h"
@@ -561,7 +560,6 @@ static struct kunit_case memcomp_test_cases[] = {
 #if defined(CONFIG_MEMCG) && defined(CONFIG_MEMCOMP_DEBUG_STATS)
 	KUNIT_CASE(memcomp_test_anon_store_cross_node_refresh),
 #endif
-	KUNIT_CASE(memcomp_test_zms_candidates),
 	KUNIT_CASE(memcomp_test_wbb_raw),
 	KUNIT_CASE(memcomp_test_wbb_unpacked_compressed),
 	KUNIT_CASE(memcomp_test_wbb_packed),
