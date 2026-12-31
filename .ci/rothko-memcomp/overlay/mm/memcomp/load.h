@@ -88,6 +88,14 @@ static inline int mc16_load_page(struct memcomp_ref *ref, void *dst)
 		ret = -ENOMEM;
 		goto out;
 	}
+#ifdef CONFIG_CRYPTO_LZ4KD
+	if (word & SDDC_BASE) {
+		ret = sddc_unpack(word, bytes, local_copy);
+		if (!ret)
+			ret = memcomp_decompress_payload(local_copy, bytes, dst);
+		goto out;
+	}
+#endif
 	src = zs_obj_read_begin(memcomp_pools[0], word, local_copy);
 	if (!src) {
 		ret = -EIO;

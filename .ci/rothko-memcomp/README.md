@@ -23,3 +23,11 @@ bash apply-and-build.sh /path/to/ws
 覆盖模式用 `bash revert.sh /path/to/ws/common` 还原。补丁模式在 common 目录中对同一组补丁执行 git apply -R。GitHub Actions 校验源码、配置、版本字符串和镜像压缩回读，然后交付 Image.lz4、校验值和构建信息。
 
 待实机验收的项目包括通话与听筒、NFC 读卡和安全元件、休眠唤醒、指纹、相机、Wi-Fi、蓝牙、USB 和充放电。保留原有 Binder 配置，未载入其他版本的二进制模块。
+
+## LZ4KDS
+
+本分支的 memcomp 默认压缩器为 `lz4kds`。单页编码与差分编码来自 Huawei LZ4KD（Dual BSD/GPL），取自 devil966/android-gki-github-actions-ci-github-2 提交 `2d4234e98b9a9d32608a478c1dba49978660c4e3` 中的 0019 补丁。参考该仓库的 0020–0022 和 whitewhale0612 的算法说明。本分支针对 KG6 重新实现了 scomp 接口与跨页匹配层，未使用其他设备的内核二进制文件。
+
+后台回收在 1024 个桶中查找压缩流前缀。完全一致的流共享引用，有差异的流必须节省超过 128 字节且解码后逐字节相同才能改用差分。前台回收、匹配冲突、资源紧张或收益不足时保留普通 LZ4KD 对象。索引不会单独持有对象。读回时校验压缩流，写回前恢复独立完整的压缩流。该实现仍需实机压力测试。
+
+启动后核对 `/sys/kernel/mm/memcomp/compressor`，应为 `lz4kds`。在内存压力下检查 `/sys/kernel/mm/memcomp/sddc` 的累计 aliases、deltas 和 errors。没有匹配时前两项可以为零。若 errors 增加，应立即停止测试并回退。启动参数 `memcomp.compressor=zstd` 可切换回原有压缩器，内核也保留初始化失败时的 zstd 后备路径。

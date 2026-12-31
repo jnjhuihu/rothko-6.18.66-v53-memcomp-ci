@@ -6,8 +6,20 @@ Documentation/admin-guide/mm/memcomp.rst	new	0	6813	78298a51ad6eb198e6c5e00e9443
 Documentation/mm/index.rst	modify	1443	1454	bcbf4c5f28ee2b3a46deb5750f5c5d6f406cb8e5	23bc053eb7c10aa0c23cd9023ad6e5830af594965469b16bbf45fe3a24d6297d
 Documentation/mm/memcomp.rst	new	0	11190	08524581e26a88119d9b2bd0f327fc7c3ccf9cf9	
 MAINTAINERS	modify	870775	870802	974f158c6cd14ad779aa10f372dfbd5740aad39e	3342fa96d456bbf1ac6ce4fb3f97b90d2b85d1cfec7d9bbf4db673606b443edb
-arch/arm64/configs/rothko_gki.fragment	config	10168	10588	21980eae3145ca4193d213d32e8f65c546f14e28	3f9a8e5110e59d2b3d50cb0c615561ae9c9a05a77b6c29a6894cd5872c265fe5
+arch/arm64/configs/rothko_gki.fragment	config	10168	10643	528ac9328165252aa3d4be17ff6e62209022773a	3f9a8e5110e59d2b3d50cb0c615561ae9c9a05a77b6c29a6894cd5872c265fe5
+crypto/Kconfig	modify	42742	42773	21af1fa3c64e69406554def9ae36316b6d59bd86	06db9be00bf6e9d22e0322cca70e1d2040a2d9d8c34bad8580db829b4eca9953
+crypto/Makefile	modify	9884	9921	32fb1336549b569425ac6bbf8ef4154d235be279	d8a34a037ff263e5a4222882884158a4ad7277eb2ae68f309095f6ec68de8112
+crypto/lz4kd/Kconfig	new	0	235	6031e2824f6f9f8ef332188dce265adf251b5c80	
+crypto/lz4kd/Makefile	new	0	182	47388685c1e6ea2e524cf6e5ab7fc9a36e44f44c	
+crypto/lz4kd/lz4kd_crypto.c	new	0	1803	6fb5b0c57127d972b5974044cf80057f576df2ae	
+crypto/lz4kd/lz4kd_decode.c	new	0	4490	2c45225fbc5d60ba56784d8f593ffeb57568a7fc	
+crypto/lz4kd/lz4kd_decode_delta.c	new	0	4334	08d29b43734e2ba318d72a756261478317293638	
+crypto/lz4kd/lz4kd_encode.c	new	0	11871	3b3398af0a437624944669dea33010815cda9132	
+crypto/lz4kd/lz4kd_encode_delta.c	new	0	7368	130febc7edd8b258323d5f394d5cb3131ce76af9	
+crypto/lz4kd/lz4kd_encode_private.h	new	0	3178	373815cbaa72a02b4c366c63a4018eefb34a050b	
+crypto/lz4kd/lz4kd_private.h	new	0	7363	63b62f044ba14d0f6a97ed094022ce21565a26aa	
 fs/proc/task_mmu.c	modify	94819	95297	975a5847f32fd266c0bdb28dfa5c3e40d79b9101	22278dea373f2d0db540576b2a06f7e5b8733dd8d5de16765e4577ce6c15e38b
+include/linux/lz4kd.h	new	0	11551	cef922d1e1d4f600f1a2aa1e1a0604955e90d873	
 include/linux/memcomp.h	new	0	12803	f992a5e716fc6dc59b75072e6bed41eb4454e083	
 include/linux/memcontrol.h	modify	49642	50903	874bfce5f437e5e167f76686fbdd22fbb5a53c2a	c215dbb1010cd80a96bb8e97cff1d437d5cae97d5481e5fa03945ee2befa57b3
 include/linux/swap.h	modify	20888	22374	af0456522e62245ef210b812a51d67f4cd6011a1	b8f61c08552966cf91972a7cf7fde124890185231709ab80036534a42408a917
@@ -18,7 +30,7 @@ mm/hmm.c	modify	25873	25920	062577372abe064e858db5176f4c0fd71d45d5fc	ef4e4f5eba8
 mm/huge_memory.c	modify	139770	141204	332aaa44e7610cf83bc1e3de9a203a0314d6fbfa	818222f81c387898559ec379363d4bb78983fcea58eb58e09962f6a381e74abb
 mm/internal.h	modify	55451	58038	826ee66f1d9fb171c091048db50fa5a8819c6196	604391a67d004b9a19534c90f5033226577272599e7828d121c89063c62e0a53
 mm/madvise.c	modify	61935	62228	eaf16b94db2c92097388749e1ba89f13f8e4d4af	0f1a56b6ebbe00be4363f94285f33b0e9e37f983b7d8e7eddf65e638211ff4ff
-mm/memcomp.c	new	0	196657	f334761cc04a9770626e71c134c98441295cb516	
+mm/memcomp.c	new	0	197362	74ba5b446a1b62588ba6b74df2a30f45b6e26885	
 mm/memcomp/access.h	new	0	4198	b0d77d4bb7a7cf0d213d79feea1adc4f566aa4b4	
 mm/memcomp/anon_folio.h	new	0	2559	a1ee0f272b1b8a8ab1cb490851c8cd8e075aef82	
 mm/memcomp/anon_store.h	new	0	8247	e84057f0528e916bbf63fd8cb9872180b9befb67	
@@ -34,7 +46,7 @@ mm/memcomp/fifo.h	new	0	4408	5da52894655a673f6b8e80e69859e41a1d6be905
 mm/memcomp/folio.h	new	0	12518	99ef0d51bedf0c503375876873bea7feac93be42	
 mm/memcomp/format.h	new	0	8622	e086dfda998b0e2d8192384e16a2ade13f682434	
 mm/memcomp/lifetime.h	new	0	2567	642c76ce08139122a1090bd6feac7aa3a9bc9950	
-mm/memcomp/load.h	new	0	2625	bf5592759e50acc64e5f58cac28259d13f622ea2	
+mm/memcomp/load.h	new	0	2818	b79322723217725b590e055b17f836c43366ddcf	
 mm/memcomp/migrate.h	new	0	4979	4fcfb6af0c0e40babb3ffcf724580df48bcfcdaf	
 mm/memcomp/mincore.h	new	0	2193	2e17397ac3f028d796aec577d109c8de5e56c667	
 mm/memcomp/owner.h	new	0	5579	d28aa234157de957ff07bafaa35376439137c368	
@@ -43,6 +55,7 @@ mm/memcomp/query.h	new	0	4920	467064a7ac9ae576058e6e6450825957365c3310
 mm/memcomp/refs.h	new	0	2630	c7c3b616755e3e559a57b7b579b523e8d5bb3817	
 mm/memcomp/resident.h	new	0	3767	c4dc462b0171b41496a9c6a8edcb779e1161fb48	
 mm/memcomp/scan.h	new	0	3603	0a766838c0726fad43cb281eb4e6c5d6048393dc	
+mm/memcomp/sddc.h	new	0	6576	0c897ff4bbe029a1482799bba37dec8fd793e62e	
 mm/memcomp/span.h	new	0	2669	58524f9bca2feb68bc6a3c8ca33e15c1b56a476a	
 mm/memcomp/storage.h	new	0	34149	e1b012c2cc9ccd7c185486d75596b7b67fd3c296	
 mm/memcomp/swapoff.h	new	0	5284	9ddee36a9f561103fbefea1f91217ffa0b0617f5	
@@ -112,7 +125,7 @@ mm/memcomp/tests/zero_test.h	new	0	12754	845d6ac29c3f650b19c9d3f13bafe6100964eed
 mm/memcomp/workingset_load.h	new	0	2656	f939a2d396ae4eb285ef782d771d7ea1e416b21d	
 mm/memcomp/workingset_store.h	new	0	2160	7943f4d43d675a2bb223912d75a6b88ac400b1db	
 mm/memcomp/writeback.h	new	0	4747	598ba2b4fbe85de2057672a61f6f321f4bb4c72c	
-mm/memcomp/writeback_batch.h	new	0	12549	9f399da16715b6d944e9ada8d201e2f6ec54831e	
+mm/memcomp/writeback_batch.h	new	0	12950	1d7c15a284022f834578c642c24aa6957ba3a3cb	
 mm/memcomp/zero.h	new	0	5924	e5c5e67f1a83988f61498d829b5c346b0c650f4b	
 mm/memcomp/zero_convert.h	new	0	2532	f4fa549d490481cb264db6d2c773ea10afcdaa01	
 mm/memcomp/zero_load.h	new	0	2636	43be6b5b83554069896c67b0535dd9bee9541767	

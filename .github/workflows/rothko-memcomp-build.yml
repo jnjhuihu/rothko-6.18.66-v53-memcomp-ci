@@ -86,7 +86,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rothko-clannad-${{ github.ref }}
+  group: rothko-clannad-lz4kds-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -412,6 +412,9 @@ jobs:
           sha256sum Image.lz4
           lz4 -dc Image.lz4 | cmp - Image
           grep -aFq 'Linux version 6.18-CLANNAD-20270101 ' Image
+          grep -Fx 'CONFIG_CRYPTO_LZ4KD=y' config.effective
+          grep -Fx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"' config.effective
+          grep -aFq 'lz4kd-scomp' Image
           grep -aFq 'hw_done=%d hw_status=%d' Image
           grep -aFq 'rothko: IORap2 V3 launch recorder ready' Image
           grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
@@ -422,7 +425,7 @@ jobs:
             grep -Fx "CONFIG_$option=y" config.effective
           done
           printf '6.18-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'iorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
+          printf 'memcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
@@ -430,7 +433,7 @@ jobs:
       - name: Upload Image.lz4 only
         uses: actions/upload-artifact@v7
         with:
-          name: CLANNAD-20270101-GKI-Image.lz4-${{ github.run_id }}
+          name: CLANNAD-20270101-GKI-LZ4KDS-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error

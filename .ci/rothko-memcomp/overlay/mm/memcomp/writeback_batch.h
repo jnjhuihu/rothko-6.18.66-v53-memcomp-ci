@@ -243,6 +243,23 @@ static int mc16_writeback_write_slot(unsigned int first, unsigned int nr)
 			ret = -ERANGE;
 			break;
 		}
+#ifdef CONFIG_CRYPTO_LZ4KD
+		if (m->snapshot.word & SDDC_BASE) {
+			m->offset = packed ? off : 0;
+			ret = sddc_unpack(m->snapshot.word, m->length, local_copy);
+			if (ret)
+				break;
+			if (packed) {
+				memcpy(dst + off, local_copy, m->length);
+				off += m->length;
+			} else {
+				ret = memcomp_decompress_payload(local_copy, m->length, dst);
+				if (ret)
+					break;
+			}
+			continue;
+		}
+#endif
 		src = zs_obj_read_begin(memcomp_pools[0], m->snapshot.word,
 					local_copy);
 		if (!src) {

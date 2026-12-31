@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config CRYPTO_LZ4KD
+	bool "LZ4KD page compression"
+	depends on ARM64_4K_PAGES
+	select CRYPTO_ALGAPI
+	select CRYPTO_ACOMP2
+	help
+	  Built-in 4 KiB LZ4KD streams, including the LZ4KDS delta codec.

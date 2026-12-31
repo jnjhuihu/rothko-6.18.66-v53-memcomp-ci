@@ -991,8 +991,18 @@ static void memcomp_kunit_async_free(struct zs_pool *pool, unsigned long handle)
 }
 #endif
 
+#ifdef CONFIG_CRYPTO_LZ4KD
+static void sddc_put(unsigned long word);
+#endif
+
 static void memcomp_zs_free(u8 pool_idx, unsigned long handle)
 {
+#ifdef CONFIG_CRYPTO_LZ4KD
+	if (handle & 1UL) {
+		sddc_put(handle);
+		return;
+	}
+#endif
 	zs_free(memcomp_pools[pool_idx], handle);
 #ifdef CONFIG_MEMCOMP_KUNIT_TEST
 	memcomp_kunit_async_free(memcomp_pools[pool_idx], handle);
@@ -2493,6 +2503,17 @@ memcomp_payload_zs_malloc(struct zs_pool *pool, unsigned int size,
 #endif
 }
 
+#include "memcomp/sddc.h"
+
+static const char *memcomp_crypto_name(const char *name)
+{
+#ifdef CONFIG_CRYPTO_LZ4KD
+	if (!strcmp(name, "lz4kds"))
+		return "lz4kd-scomp";
+#endif
+	return name;
+}
+
 static int memcomp_decompress_payload(const void *src,
 				      unsigned int compressed_len,
 					  void *dst)
@@ -3436,6 +3457,10 @@ have_payload:
 	}
 
 	zs_obj_write(pool, *handle, (void *)compressed, dst_len);
+#ifdef CONFIG_CRYPTO_LZ4KD
+	if (allow_slow && !target && !IS_ENABLED(CONFIG_MEMCOMP_KUNIT_TEST))
+		sddc_try_pack(handle, compressed, dst_len);
+#endif
 #ifdef CONFIG_MEMCOMP_KUNIT_TEST
 	/* Observe the supplied bytes only after the real object copy. */
 	if (precomp && compressed == precomp->buf && dst_len == precomp->len)
@@ -5205,7 +5230,7 @@ static int memcomp_start(void)
 				memcomp_ctx_timing_seed(seed);
 		}
 #endif
-		ctx->tfm = crypto_alloc_acomp(memcomp_compressor, 0, 0);
+		ctx->tfm = crypto_alloc_acomp(memcomp_crypto_name(memcomp_compressor), 0, 0);
 		if (IS_ERR(ctx->tfm)) {
 			ret = PTR_ERR(ctx->tfm);
 			ctx->tfm = NULL;
@@ -5269,7 +5294,7 @@ static int memcomp_start(void)
 		struct memcomp_decomp_ctx *ctx;
 
 		ctx = &per_cpu(memcomp_decomp_ctxs, cpu);
-		ctx->tfm = crypto_alloc_acomp(memcomp_compressor, 0, 0);
+		ctx->tfm = crypto_alloc_acomp(memcomp_crypto_name(memcomp_compressor), 0, 0);
 		if (IS_ERR(ctx->tfm)) {
 			ret = PTR_ERR(ctx->tfm);
 			ctx->tfm = NULL;
@@ -5316,7 +5341,7 @@ static int memcomp_start(void)
 		memcomp_meta_shrinker->scan_objects = mc16_meta_shrinker_scan;
 		shrinker_register(memcomp_meta_shrinker);
 	}
-	memcomp_async_init(&memcomp_async_pool, memcomp_compressor);
+	memcomp_async_init(&memcomp_async_pool, memcomp_crypto_name(memcomp_compressor));
 	/* Make every initialized resource visible before enabling callers. */
 	smp_store_release(&memcomp_enabled, true);
 	pr_info("using %s\n", memcomp_compressor);
@@ -5401,11 +5426,11 @@ static void memcomp_select_worker(struct work_struct *work)
 	mutex_lock(&memcomp_select_lock);
 	if (select->decided) {
 		if (select->started)
-			memcomp_async_init(select->pool, select->compressor);
+			memcomp_async_init(select->pool, memcomp_crypto_name(select->compressor));
 		goto out;
 	}
 
-	if (crypto_has_acomp(select->compressor, 0, 0) != 1) {
+	if (crypto_has_acomp(memcomp_crypto_name(select->compressor), 0, 0) != 1) {
 		if (time_before(now, select->deadline)) {
 			/* Not mod_: a registration may have asked for sooner. */
 			queue_delayed_work(system_unbound_wq, &select->work,
@@ -5416,7 +5441,7 @@ static void memcomp_select_worker(struct work_struct *work)
 	}
 	/* The synchronous choice is final; keep listening for its async form. */
 	select->decided = true;
-	if (crypto_has_acomp(select->compressor, 0, 0) == 1 &&
+	if (crypto_has_acomp(memcomp_crypto_name(select->compressor), 0, 0) == 1 &&
 	    !memcomp_start()) {
 		select->started = true;
 		goto out;
@@ -5426,7 +5451,7 @@ static void memcomp_select_worker(struct work_struct *work)
 		pr_warn("falling back to %s\n", MEMCOMP_FALLBACK_COMPRESSOR);
 		strscpy(select->compressor, MEMCOMP_FALLBACK_COMPRESSOR,
 			sizeof(memcomp_compressor));
-		if (crypto_has_acomp(select->compressor, 0, 0) == 1 &&
+		if (crypto_has_acomp(memcomp_crypto_name(select->compressor), 0, 0) == 1 &&
 		    !memcomp_start()) {
 			select->started = true;
 			goto out;
@@ -6112,6 +6137,9 @@ static struct kobj_attribute execution_events_attr =
 static struct attribute *memcomp_attrs[] = {
 	&stat_attr.attr,
 	&compressor_attr.attr,
+#ifdef CONFIG_CRYPTO_LZ4KD
+	&sddc_attr.attr,
+#endif
 #ifdef CONFIG_MEMCOMP_DEBUG_STATS
 	&placement_events_attr.attr,
 	&packed_swap_events_attr.attr,
