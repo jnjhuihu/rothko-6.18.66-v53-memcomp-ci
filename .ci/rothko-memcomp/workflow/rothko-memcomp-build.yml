@@ -1,16 +1,16 @@
-# GitHub Actions: build the rothko 6.18.66-v53 kernel with the memcomp
+# GitHub Actions: build the rothko 6.18.70-kg6 kernel with the memcomp
 # adaptation, using a full Android ACK / Kleaf workspace.
 #
 # Layout expected in this repo:
 #   .github/workflows/rothko-memcomp-build.yml   (this file)
-#   .ci/rothko-memcomp/...                       (copy of k70u-memcomp/rothko-6.18.66-v53/)
+#   .ci/rothko-memcomp/...                       (copy of k70u-memcomp/rothko-6.18.70-kg6/)
 #
-# Trigger: push to the default branch, or Actions -> Run workflow.
-# It clones woaphone/android_kernel_xiaomi_rothko at the pinned v53 commit,
+# Trigger: push to a development branch, or Actions -> Run workflow.
+# It clones woaphone/android_kernel_xiaomi_rothko at the pinned KG6 commit,
 # syncs the official android17-6.18-lts Kleaf workspace, replaces common/
-# with the v53 tree, applies memcomp, fetches the 11 CONFIG_EXTRA_FIRMWARE
+# with the KG6 tree, applies memcomp, fetches the 11 CONFIG_EXTRA_FIRMWARE
 # files, builds //common:rothko_dist and publishes the verified Image.lz4 bundle.
-name: rothko 6.18.66-v53 + memcomp -> Kleaf build
+name: CLANNAD 6.18 KG6 GKI + memcomp
 
 on:
   push:
@@ -30,7 +30,7 @@ on:
         default: "//common:rothko_pmsg_ksu_v33_defconfigs"
         type: string
       lto:
-        description: "Kleaf --lto value (none matches the v53 README)"
+        description: "Kleaf --lto value (none matches the KG6 README)"
         required: false
         default: none
         type: choice
@@ -61,7 +61,7 @@ on:
       repo_ref:
         description: "Commit/tag/branch checked out for common/ before applying memcomp"
         required: false
-        default: "64aa39ae7e400138f42ce79c77be0765200480b8"
+        default: "639b72a303c2fed092eb1ba62f61312a04464573"
         type: string
       apply_mode:
         description: "overlay (copy files) or patch (git apply)"
@@ -86,7 +86,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rothko-memcomp-ci
+  group: rothko-clannad-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -115,6 +115,14 @@ jobs:
     steps:
       - name: Checkout delivery repo
         uses: actions/checkout@v7
+
+      - name: Verify delivery before syncing ACK
+        working-directory: .ci/rothko-memcomp
+        run: |
+          set -euo pipefail
+          sha256sum -c --quiet manifest.sha256
+          bash -n apply.sh && bash -n revert.sh
+          cmp workflow/rothko-memcomp-build.yml ../../.github/workflows/rothko-memcomp-build.yml
 
       - name: Environment info
         id: disk
@@ -178,7 +186,7 @@ jobs:
       - name: Sync Android ACK / Kleaf workspace
         env:
           REPO_MIRROR: ${{ inputs.repo_mirror || 'https://github.com/woaphone/android_kernel_xiaomi_rothko.git' }}
-          REPO_REF: ${{ inputs.repo_ref || '64aa39ae7e400138f42ce79c77be0765200480b8' }}
+          REPO_REF: ${{ inputs.repo_ref || '639b72a303c2fed092eb1ba62f61312a04464573' }}
           MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'common-android17-6.18-lts' }}
           MANIFEST_FILE: ${{ inputs.manifest_file || '' }}
           JOBS: ${{ inputs.jobs || '8' }}
@@ -271,6 +279,7 @@ jobs:
           mv -T -- "$SRC" "$K"
           rm -rf -- "$SRC.ack"
           (cd "$DELIVERY" && sha256sum -c --quiet manifest.sha256)
+          bash "$DELIVERY/apply.sh" --check "$K"
           if [ "$APPLY_MODE" = "patch" ]; then
             bash "$DELIVERY/apply.sh" --patch "$K" || {
               echo "!! git apply failed; falling back to overlay copy"
@@ -332,7 +341,7 @@ jobs:
         run: |
           set -euo pipefail
           W="${GITHUB_WORKSPACE}/ws"
-          OUT="$W/out/rothko/dist-6.18.66-v53-memcomp"
+          OUT="$W/out/rothko/dist-6.18.70-kg6-memcomp"
           cd "$W"
           export CCACHE_DIR="$HOME/.ccache"
           export USE_CCACHE=1
@@ -361,7 +370,7 @@ jobs:
           W="${GITHUB_WORKSPACE}/ws"
           ART="$GITHUB_WORKSPACE/artifacts"
           mkdir -p "$ART"
-          OUT="$W/out/rothko/dist-6.18.66-v53-memcomp"
+          OUT="$W/out/rothko/dist-6.18.70-kg6-memcomp"
           if [ -d "$OUT" ]; then
             cp -a "$OUT/." "$ART/" || true
             echo "== dist files =="
@@ -394,7 +403,7 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
           du -sh "$ART" || true
 
-      - name: Verify 0012 and prepare Image.lz4
+      - name: Verify 0014 and prepare Image.lz4
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/artifacts"
@@ -402,17 +411,18 @@ jobs:
           sha256sum -c SHA256SUMS
           sha256sum Image.lz4
           lz4 -dc Image.lz4 | cmp - Image
+          grep -aFq 'Linux version 6.18-CLANNAD-20270101 ' Image
           grep -aFq 'hw_done=%d hw_status=%d' Image
           grep -aFq 'rothko: IORap2 V3 launch recorder ready' Image
           grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
           grep '^CONFIG_CMDLINE=' config.effective | grep -vF 'clk_ignore_unused'
           grep -Fx '# CONFIG_MTK_APUSYS_DEBUG is not set' config.effective
-          echo "Verified 0012 LZ4 round trip, hardware DONE, IORap2 and MML1"
+          echo "Verified 0014 LZ4 round trip, hardware DONE, IORap2 and MML1"
           for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
-          printf 'rothko v53 / 0012\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'iorap2=on\nbackground_ra=off\nplatform=84e9bf34\n' >> build-info.txt
+          printf '6.18-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf 'iorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
@@ -420,7 +430,7 @@ jobs:
       - name: Upload Image.lz4 only
         uses: actions/upload-artifact@v7
         with:
-          name: rothko-0012-Image.lz4-${{ github.run_id }}
+          name: CLANNAD-20270101-GKI-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error

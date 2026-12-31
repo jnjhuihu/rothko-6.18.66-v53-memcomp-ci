@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Apply memcomp to a Kleaf workspace's common/ tree and run the same build
-# command as the v53 README. Run from the Kleaf workspace root.
+# command as the KG6 README. Run from the Kleaf workspace root.
 #
 # Usage:
 #   bash apply-and-build.sh /path/to/kleaf-workspace [dist-dir-name] [--clean]
@@ -14,7 +14,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 WS="${1:?usage: bash apply-and-build.sh /path/to/kleaf-workspace [dist-dir-name]}"
-DIST_NAME="${2:-dist-6.18.66-v53-memcomp}"
+DIST_NAME="${2:-dist-6.18.70-kg6-memcomp}"
 JOBS="${JOBS:-8}"
 DEFCONFIGS="${DEFCONFIGS:-//common:rothko_pmsg_ksu_v33_defconfigs}"
 PATCH_MODE="${PATCH_MODE:-overlay}"

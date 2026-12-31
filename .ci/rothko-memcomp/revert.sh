@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Revert apply.sh: restore the 26 modified files and the config fragment from
-# <common>/.memcomp_backup/, delete the 104 new files, restore the bugfix
-# originals, then prune empty dirs.
+# Revert the overlay and platform changes.
 # Usage: bash revert.sh /path/to/common
 set -euo pipefail
 
@@ -15,8 +13,8 @@ BK="$K/.memcomp_backup"
 [ -d "$BK" ] || { echo "!! backup dir $BK not found; cannot revert" >&2; exit 1; }
 
 if [ -e "$BK/platform-version" ]; then
-	[ "$(cat "$BK/platform-version")" = 0012 ] || { echo "Unknown platform version" >&2; exit 1; }
-	PLATFORM="$HERE/patches/0012-rothko-idle-clk.patch"
+	[ "$(cat "$BK/platform-version")" = 0014 ] || { echo "Unknown platform version" >&2; exit 1; }
+	PLATFORM="$HERE/patches/0014-clannad-platform.patch"
 	git -C "$K" apply -R --check "$PLATFORM"
 	git -C "$K" apply -R "$PLATFORM"
 	rm -f "$BK/platform-version"

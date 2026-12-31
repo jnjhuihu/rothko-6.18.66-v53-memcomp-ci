@@ -2436,17 +2436,17 @@ static void mtk_chg_get_tchg(struct mtk_charger *info)
 	}
 }
 
-static void charger_check_status(struct mtk_charger *info, bool temperature_valid,
+static bool charger_check_status(struct mtk_charger *info, bool temperature_valid,
 				 bool soc_hold)
 {
 	bool charging = true;
-	bool chg_dev_chgen = true;
+	bool chg_dev_chgen = true, policy_ok;
 	int temperature;
 	struct battery_thermal_protection_data *thermal;
 	int uisoc = 0;
 
 	if (get_charger_type(info) == POWER_SUPPLY_TYPE_UNKNOWN)
-		return;
+		return false;
 
 	temperature = info->battery_temp;
 	thermal = &info->thermal;
@@ -2530,6 +2530,7 @@ static void charger_check_status(struct mtk_charger *info, bool temperature_vali
 	if (info->sc.disable_charger == true)
 		charging = false;
 stop_charging:
+	policy_ok = charging;
 	if (soc_hold)
 		charging = false;
 	mtk_battery_notify_check(info);
@@ -2556,6 +2557,7 @@ stop_charging:
 		_mtk_enable_charging(info, charging);
 
 	info->can_charging = charging;
+	return policy_ok;
 }
 
 static bool charger_init_algo(struct mtk_charger *info)
@@ -3012,7 +3014,7 @@ static int charger_routine_thread(void *arg)
 	unsigned long flags;
 	unsigned int init_times = 3;
 	static bool is_module_init_done;
-	bool is_charger_on, temperature_valid, soc_hold;
+	bool is_charger_on, temperature_valid, soc_hold, policy_ok;
 	int ret;
 	int vbat_min = 0;
 	int vbat_max = 0;
@@ -3087,7 +3089,7 @@ static int charger_routine_thread(void *arg)
 		/* A failed power-path retry is not a cable detach. */
 		soc_hold = mt6375_sync_soc_limit(info->chg1_dev,
 				is_charger_on || info->chr_type != POWER_SUPPLY_TYPE_UNKNOWN);
-		charger_check_status(info, temperature_valid, soc_hold);
+		policy_ok = charger_check_status(info, temperature_valid, soc_hold);
 		mtk_check_ta_status(info);
 		kpoc_power_off_check(info);
 
@@ -3096,10 +3098,15 @@ static int charger_routine_thread(void *arg)
 				       !is_disable_charger(info) &&
 				       is_charger_on && info->can_charging;
 
-			if (!rothko_pd_cp_poll(info, allowed) && allowed) {
-				if (info->algo.do_algorithm)
-					info->algo.do_algorithm(info);
-				charger_status_check(info);
+			if (!rothko_pd_cp_poll(info, allowed)) {
+				if (allowed) {
+					if (info->algo.do_algorithm)
+						info->algo.do_algorithm(info);
+					charger_status_check(info);
+				} else if (soc_hold && policy_ok && is_charger_on &&
+					   !is_disable_charger(info)) {
+					rothko_full_input(info);
+				}
 			}
 		}
 		if (info->charger_thread_polling || rothko_pd_cp_active(info) || rothko_pd_cp_verifying(info))

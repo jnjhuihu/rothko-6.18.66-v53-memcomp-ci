@@ -15,6 +15,7 @@ void mt6375_report_pd_tier(struct mtk_charger *info, int watts, int type,
 void mt6375_report_pd_auth(struct mtk_charger *info, bool auth, bool verifying,
 			   bool verify_done, int pd_type);
 void rothko_pd_cp_init(struct mtk_charger *info);
+void rothko_full_input(struct mtk_charger *info);
 bool rothko_pd_cp_poll(struct mtk_charger *info, bool allow);
 bool rothko_pd_cp_active(struct mtk_charger *info);
 bool rothko_pd_cp_attached(struct mtk_charger *info);
@@ -32,6 +33,7 @@ static inline bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool onl
 	return false;
 }
 static inline void rothko_pd_cp_init(struct mtk_charger *info) { }
+static inline void rothko_full_input(struct mtk_charger *info) { }
 static inline bool rothko_pd_cp_poll(struct mtk_charger *info, bool allow) { return false; }
 static inline bool rothko_pd_cp_active(struct mtk_charger *info) { return false; }
 static inline bool rothko_pd_cp_attached(struct mtk_charger *info) { return false; }

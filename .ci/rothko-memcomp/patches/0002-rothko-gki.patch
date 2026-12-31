@@ -1,11 +1,20 @@
 diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
-index b8054ee1a7f5f86186fdb57823d331b221b38835..f062f4803902b0fc408e24222bcfa68f70cf34b9 100644
+index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..21980eae3145ca4193d213d32e8f65c546f14e28 100644
 --- a/arch/arm64/configs/rothko_gki.fragment
 +++ b/arch/arm64/configs/rothko_gki.fragment
+@@ -1,7 +1,7 @@
+ # MT6989 / rothko, 4 KiB pages on the Android 17 common kernel.
+ CONFIG_ARCH_MEDIATEK=y
+ CONFIG_ROTHKO_PSTORE_LEGACY_PMSG_LAYOUT=y
+-CONFIG_LOCALVERSION="-woaphone-rothko-4k"
++CONFIG_LOCALVERSION="-CLANNAD-20270101"
+ # ARCH_MEDIATEK also enables these unrelated MT8196 modules by default.
+ # CONFIG_COMMON_CLK_MT8196_MFGCFG is not set
+ # CONFIG_COMMON_CLK_MT8196_MMSYS is not set
 @@ -86,12 +86,20 @@ CONFIG_MTK_ROTHKO_LPM=y
  # The stock cgroups.json mounts the memory controller under /dev/memcg.
  CONFIG_MEMCG_V1=y
-
+ 
 -# The stock PerfInit service expects zram0 on the single-boot test image.
 -# Enable LZ4HC backend (fast decompression + higher ratio for multi-comp) and
 +# MEMCOMP replaces zram: mm/Kconfig requires MEMCOMP to depend on ZRAM=n,
@@ -26,20 +35,5 @@ index b8054ee1a7f5f86186fdb57823d331b221b38835..f062f4803902b0fc408e24222bcfa68f
 -CONFIG_ZRAM_DEF_COMP_LZ4=y
 -CONFIG_ZRAM_BACKEND_LZ4HC=y
  CONFIG_ZSMALLOC_CHAIN_SIZE=16
-
+ 
  # Rebuilt peripheral and native GT9916 touch input paths.
-@@ -292,12 +300,11 @@ CONFIG_MEDIATEK_WATCHDOG=y
- CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
- CONFIG_WATCHDOG_OPEN_TIMEOUT=0
-
--# Keep LK clocks until the rebuilt board consumers take ownership.
--CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig clk_ignore_unused" # nocheck: The dedicated NoGZ VHE fragment replaces this value.
-+CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig" # nocheck: The dedicated NoGZ VHE fragment replaces this value.
-
- CONFIG_REGULATOR_ROTHKO_WL2868C=y
- CONFIG_MTK_APUSYS_SUPPORT=y
--CONFIG_MTK_APUSYS_DEBUG=y
-+# CONFIG_MTK_APUSYS_DEBUG is not set
- CONFIG_MTK_APUSYS_MDLA_SUPPORT=y
- CONFIG_MTK_APUSYS_EDMA_SUPPORT=y
-

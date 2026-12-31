@@ -1,7 +1,7 @@
 # MT6989 / rothko, 4 KiB pages on the Android 17 common kernel.
 CONFIG_ARCH_MEDIATEK=y
 CONFIG_ROTHKO_PSTORE_LEGACY_PMSG_LAYOUT=y
-CONFIG_LOCALVERSION="-woaphone-rothko-4k"
+CONFIG_LOCALVERSION="-CLANNAD-20270101"
 # ARCH_MEDIATEK also enables these unrelated MT8196 modules by default.
 # CONFIG_COMMON_CLK_MT8196_MFGCFG is not set
 # CONFIG_COMMON_CLK_MT8196_MMSYS is not set

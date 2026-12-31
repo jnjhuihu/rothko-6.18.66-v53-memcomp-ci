@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.patch -text
+*.sha256 text eol=lf
+*.tsv text eol=lf

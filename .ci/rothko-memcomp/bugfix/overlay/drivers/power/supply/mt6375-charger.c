@@ -3311,30 +3311,32 @@ static const struct charger_ops mt6375_chg_ops = {
 
 #ifdef CONFIG_ROTHKO_SC858X
 /*
- * Additional ceiling for the calibrated pack percentage, independent of
- * hardware termination. The gauge can cache CAPACITY for five seconds.
- * Require two qualifying observations separated by a full normal poll.
- * A failed read never releases a hold. The charger thread serializes calls.
+ * The external pack gauge reports calibrated capacity. Stop battery current
+ * at full without opening the system power path. A sustained drop below
+ * full only removes this veto. JEITA, CV and charge termination still apply.
+ * The charger thread serializes calls, including the hardware DONE check.
  */
 static void rothko_update_soc_limit(struct mt6375_chg_data *ddata, int soc,
 				    ktime_t now)
 {
-	if (soc < 0 || soc > 100 ||
-	    (ddata->soc_hold ? soc > 98 : soc != 100)) {
+	if (soc == 100) {
+		ddata->soc_hold = true;
 		ddata->soc_pending = false;
 		return;
 	}
-
+	if (!ddata->soc_hold || soc < 0 || soc > 100) {
+		ddata->soc_pending = false;
+		return;
+	}
 	if (!ddata->soc_pending) {
 		ddata->soc_since = now;
 		ddata->soc_pending = true;
 		return;
 	}
-	if (ktime_ms_delta(now, ddata->soc_since) < 10000)
+	if (ktime_ms_delta(now, ddata->soc_since) < 30000)
 		return;
-
 	ddata->soc_pending = false;
-	ddata->soc_hold = !ddata->soc_hold;
+	ddata->soc_hold = false;
 }
 
 bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
@@ -3372,7 +3374,7 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 	was_held = ddata->soc_hold;
 	if (online) {
 		if (hw_done) {
-			/* Hardware DONE skips the SOC debounce and keeps the hold. */
+			/* Never override a hardware end-of-charge decision. */
 			ddata->soc_pending = false;
 			ddata->soc_hold = true;
 		} else {
@@ -3434,6 +3436,10 @@ int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck)
 	} else {
 		ret = regmap_update_bits(ddata->rmap, MT6375_REG_CHG_TOP1, mask,
 					 restore_buck ? BIT(1) : 0);
+		if (!ret)
+			ret = regmap_read(ddata->rmap, MT6375_REG_CHG_TOP1, &value);
+		if (!ret && (value & mask) != (restore_buck ? BIT(1) : 0))
+			ret = -EIO;
 		if (!ret)
 			ddata->pps_hold = false;
 	}
