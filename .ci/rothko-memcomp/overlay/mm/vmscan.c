@@ -23,6 +23,10 @@
 #include <linux/highmem.h>
 #include <linux/vmpressure.h>
 #include <linux/timekeeping.h>
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+#include <linux/cred.h>
+#include <linux/hash.h>
+#endif
 #include <linux/vmstat.h>
 #include <linux/file.h>
 #include <linux/writeback.h>
@@ -6232,21 +6236,149 @@ static struct kobj_attribute mi_rmap_stats_attr = __ATTR_RO(mi_rmap_stats);
 
 #ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
 /*
- * The 16 ms threshold is from Xiaomi mi_kernel_monitor. Count individual
- * calls to global direct reclaim. This is wall time inside reclaim, not
- * per-task attribution or a rolling window. No task pointers are retained.
+ * Xiaomi mi_kernel_monitor (MiCode shuntian-x-oss 9e766bdbc268,
+ * drivers/xiaomi/mi_kernel_monitor/mm/mem.c) accumulates direct reclaim
+ * within a 48 ms interval per task. Keep a bounded cache rather than
+ * changing task_struct. Collisions reset a window, never merge two tasks.
+ * The original direct_reclaim_stats remains independent of this cache.
  */
+#define ROTHKO_DR_WINDOW_NS	(48ULL * NSEC_PER_MSEC)
+#define ROTHKO_DR_LIMIT_NS	(16ULL * NSEC_PER_MSEC)
+#define ROTHKO_DR_BITS		8
+
+struct rothko_dr_window {
+	u64 birth;
+	u64 start;
+	u64 spent;
+	pid_t tid;
+};
+
+static struct rothko_dr_window rothko_dr_cache[1U << ROTHKO_DR_BITS];
+static DEFINE_SPINLOCK(rothko_dr_lock);
+static atomic64_t rothko_dr_windows = ATOMIC64_INIT(0);
+static atomic64_t rothko_dr_short = ATOMIC64_INIT(0);
+static atomic64_t rothko_dr_busy = ATOMIC64_INIT(0);
+static atomic64_t rothko_dr_throttles = ATOMIC64_INIT(0);
+static atomic64_t rothko_dr_wait_ns = ATOMIC64_INIT(0);
+static atomic64_t rothko_ra_until = ATOMIC64_INIT(0);
+static atomic64_t rothko_ra_trims = ATOMIC64_INIT(0);
+static atomic64_t rothko_ra_pages = ATOMIC64_INIT(0);
+static bool rothko_ra_enabled __read_mostly = true;
 static atomic64_t rothko_dr_calls = ATOMIC64_INIT(0);
 static atomic64_t rothko_dr_ns = ATOMIC64_INIT(0);
 static atomic64_t rothko_dr_slow = ATOMIC64_INIT(0);
 
-static void rothko_account_reclaim(u64 elapsed)
+/* Emit only the first threshold crossing per fixed window. */
+static bool rothko_dr_update(struct rothko_dr_window *w, pid_t tid, u64 birth,
+			     u64 start, u64 elapsed)
 {
+	if (w->tid != tid || w->birth != birth || !w->spent ||
+	    start - w->start > ROTHKO_DR_WINDOW_NS) {
+		w->tid = tid;
+		w->birth = birth;
+		w->start = start;
+		w->spent = 0;
+	}
+	if (w->spent >= ROTHKO_DR_LIMIT_NS)
+		return false;
+	w->spent += elapsed;
+	return w->spent >= ROTHKO_DR_LIMIT_NS;
+}
+
+static void rothko_account_reclaim(u64 start, u64 end)
+{
+	u64 elapsed = end - start;
+	pid_t tid = current->pid;
+	bool crossed = false;
+
 	atomic64_inc(&rothko_dr_calls);
 	atomic64_add(elapsed, &rothko_dr_ns);
-	if (elapsed >= 16ULL * NSEC_PER_MSEC)
+	if (elapsed >= ROTHKO_DR_LIMIT_NS)
 		atomic64_inc(&rothko_dr_slow);
+	if (current->flags & PF_KTHREAD)
+		return;
+	if (spin_trylock(&rothko_dr_lock)) {
+		struct rothko_dr_window *w;
+
+		w = &rothko_dr_cache[hash_32(tid, ROTHKO_DR_BITS)];
+		crossed = rothko_dr_update(w, tid, current->start_boottime,
+					   start, elapsed);
+		spin_unlock(&rothko_dr_lock);
+		if (crossed) {
+			atomic64_inc(&rothko_dr_windows);
+			if (elapsed < ROTHKO_DR_LIMIT_NS)
+				atomic64_inc(&rothko_dr_short);
+		}
+	} else {
+		atomic64_inc(&rothko_dr_busy);
+	}
+	if ((crossed || elapsed >= ROTHKO_DR_LIMIT_NS) && READ_ONCE(rothko_ra_enabled))
+		atomic64_set(&rothko_ra_until, end + ROTHKO_DR_WINDOW_NS);
 }
+
+/* Limit only speculative growth. Never change the per-file configuration,
+ * or cut below the pages explicitly requested by the current read.
+ */
+unsigned long rothko_reclaim_ra_limit(unsigned long limit, unsigned long request)
+{
+	unsigned long high = 0, adjusted;
+	struct zone *zone;
+	u32 appid;
+
+	if (!READ_ONCE(rothko_ra_enabled) || !request || limit <= 8 ||
+	    request >= limit || READ_ONCE(current->policy) != SCHED_NORMAL ||
+	    task_nice(current) < 10 || (current->flags & PF_KTHREAD))
+		return limit;
+	appid = __kuid_val(current_uid()) % 100000;
+	if (appid < 10000 || appid >= 20000 ||
+	    ktime_get_ns() >= (u64)atomic64_read(&rothko_ra_until))
+		return limit;
+	for_each_populated_zone(zone)
+		high += high_wmark_pages(zone);
+	if (global_zone_page_state(NR_FREE_PAGES) >= high)
+		return limit;
+	adjusted = max(request, max(8UL, limit / 2));
+	atomic64_inc(&rothko_ra_trims);
+	atomic64_add(limit - adjusted, &rothko_ra_pages);
+	return adjusted;
+}
+
+static ssize_t reclaim_ra_enabled_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(rothko_ra_enabled));
+}
+
+static ssize_t reclaim_ra_enabled_store(struct kobject *kobj,
+					struct kobj_attribute *attr,
+					const char *buf, size_t count)
+{
+	bool enabled;
+
+	if (kstrtobool(buf, &enabled))
+		return -EINVAL;
+	WRITE_ONCE(rothko_ra_enabled, enabled);
+	if (!enabled)
+		atomic64_set(&rothko_ra_until, 0);
+	return count;
+}
+
+static ssize_t reclaim_window_stats_show(struct kobject *kobj,
+					 struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "windows=%lld short_only=%lld busy=%lld "
+			  "throttles=%lld wait_ns=%lld ra_trims=%lld ra_limit_pages=%lld\n",
+			  (long long)atomic64_read(&rothko_dr_windows),
+			  (long long)atomic64_read(&rothko_dr_short),
+			  (long long)atomic64_read(&rothko_dr_busy),
+			  (long long)atomic64_read(&rothko_dr_throttles),
+			  (long long)atomic64_read(&rothko_dr_wait_ns),
+			  (long long)atomic64_read(&rothko_ra_trims),
+			  (long long)atomic64_read(&rothko_ra_pages));
+}
+
+static struct kobj_attribute reclaim_ra_enabled_attr = __ATTR_RW(reclaim_ra_enabled);
+static struct kobj_attribute reclaim_window_stats_attr = __ATTR_RO(reclaim_window_stats);
 
 static ssize_t direct_reclaim_stats_show(struct kobject *kobj,
 					 struct kobj_attribute *attr, char *buf)
@@ -6264,6 +6396,8 @@ static struct kobj_attribute direct_reclaim_stats_attr =
 static struct attribute *lru_gen_attrs[] = {
 #ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
 	&direct_reclaim_stats_attr.attr,
+	&reclaim_window_stats_attr.attr,
+	&reclaim_ra_enabled_attr.attr,
 #endif
 #ifdef CONFIG_MI_RMAP_EFFICIENCY
 	&mi_mapcount_thres_attr.attr,
@@ -7538,6 +7672,9 @@ static bool allow_direct_reclaim(pg_data_t *pgdat)
 static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
 					nodemask_t *nodemask)
 {
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	u64 wait_start;
+#endif
 	struct zoneref *z;
 	struct zone *zone;
 	pg_data_t *pgdat = NULL;
@@ -7596,6 +7733,9 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
 
 	/* Account for the throttling */
 	count_vm_event(PGSCAN_DIRECT_THROTTLE);
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	wait_start = ktime_get_ns();
+#endif
 
 	/*
 	 * If the caller cannot enter the filesystem, it's possible that it
@@ -7613,6 +7753,10 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
 		wait_event_killable(zone->zone_pgdat->pfmemalloc_wait,
 			allow_direct_reclaim(pgdat));
 
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	atomic64_inc(&rothko_dr_throttles);
+	atomic64_add(ktime_get_ns() - wait_start, &rothko_dr_wait_ns);
+#endif
 	if (fatal_signal_pending(current))
 		return true;
 
@@ -7669,7 +7813,7 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
 #endif
 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
 #ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-	rothko_account_reclaim(ktime_get_ns() - reclaim_start);
+	rothko_account_reclaim(reclaim_start, ktime_get_ns());
 #endif
 
 	trace_android_vh_direct_reclaim_end(prio);

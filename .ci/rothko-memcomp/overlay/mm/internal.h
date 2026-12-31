@@ -541,6 +541,9 @@ int folio_unmap_invalidate(struct address_space *mapping, struct folio *folio,
 
 void page_cache_ra_order(struct readahead_control *, struct file_ra_state *);
 void force_page_cache_ra(struct readahead_control *, unsigned long nr);
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+unsigned long rothko_reclaim_ra_limit(unsigned long limit, unsigned long request);
+#endif
 static inline void force_page_cache_readahead(struct address_space *mapping,
 		struct file *file, pgoff_t index, unsigned long nr_to_read)
 {

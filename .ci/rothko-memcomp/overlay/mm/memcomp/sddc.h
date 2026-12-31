@@ -41,9 +41,10 @@ static DEFINE_SPINLOCK(sddc_table_lock);
 static atomic64_t sddc_aliases = ATOMIC64_INIT(0);
 static atomic64_t sddc_deltas = ATOMIC64_INIT(0);
 static atomic64_t sddc_errors = ATOMIC64_INIT(0);
+static atomic64_t sddc_skipped_bytes = ATOMIC64_INIT(0);
 
-/* Only background reclaim tries the workspace. A busy compressor falls
- * back to the existing LZ4KD object without waiting or allocating memory.
+/* Only background reclaim tries the workspace. On contention the caller
+ * stores an ordinary LZ4KD object without waiting for the workspace.
  */
 static DEFINE_MUTEX(sddc_pack_lock);
 static struct {
@@ -152,32 +153,62 @@ done:
 	return ret;
 }
 
-/* Called before publication. Keep the original object until the complete
- * delta round trip succeeds. Only one level of references is possible.
+struct sddc_candidate {
+	u32 key;
+	bool seed;
+};
+
+/* An ordinary allocation can reclaim or sleep. Recheck the bucket after
+ * allocation, without holding the workspace lock across the allocator.
  */
-static void sddc_try_pack(unsigned long *handle, const u8 *stream, u32 len)
+static void sddc_seed(unsigned long *handle, const u8 *stream, u32 len,
+		      const struct sddc_candidate *candidate)
+{
+	struct sddc_base *b;
+	unsigned long flags;
+	u32 check;
+
+	if (!candidate->seed || (*handle & SDDC_TAG))
+		return;
+	b = &sddc_table[candidate->key % SDDC_SLOTS];
+	check = xxh32(stream, len, 0);
+	spin_lock_irqsave(&sddc_table_lock, flags);
+	if (!b->handle) {
+		b->handle = *handle;
+		b->key = candidate->key;
+		b->len = len;
+		b->check = check;
+		refcount_set(&b->refs, 1);
+		*handle = (unsigned long)b | SDDC_BASE;
+	}
+	spin_unlock_irqrestore(&sddc_table_lock, flags);
+}
+
+/* Try an alias or verified delta before allocating the ordinary object.
+ * On a miss leave the output untouched. The input stream belongs to the
+ * caller until it releases its compression context or staging buffer.
+ */
+static bool sddc_try_pack(unsigned long *handle, const u8 *stream, u32 len,
+			  struct sddc_candidate *candidate)
 {
 	struct sddc_base *b;
 	struct sddc_child *c;
-	unsigned long flags, delta, old = *handle;
+	unsigned long flags, delta;
 	u32 key;
 	int size;
+	bool packed = false;
 
-	if (len < SDDC_MIN_LEN || len >= PAGE_SIZE || (old & SDDC_TAG) ||
+	if (len < SDDC_MIN_LEN || len >= PAGE_SIZE ||
 	    strcmp(memcomp_compressor, "lz4kds") ||
 	    !mutex_trylock(&sddc_pack_lock))
-		return;
+		return false;
 	key = xxh32(stream, 16, 0);
 	b = &sddc_table[key % SDDC_SLOTS];
 	spin_lock_irqsave(&sddc_table_lock, flags);
 	if (!b->handle) {
-		b->handle = old;
-		b->key = key;
-		b->len = len;
-		b->check = xxh32(stream, len, 0);
-		refcount_set(&b->refs, 1);
+		candidate->key = key;
+		candidate->seed = true;
 		spin_unlock_irqrestore(&sddc_table_lock, flags);
-		*handle = (unsigned long)b | SDDC_BASE;
 		goto done;
 	}
 	if (b->key != key) {
@@ -186,8 +217,10 @@ static void sddc_try_pack(unsigned long *handle, const u8 *stream, u32 len)
 	}
 	refcount_inc(&b->refs);
 	spin_unlock_irqrestore(&sddc_table_lock, flags);
-	if (sddc_copy_base(b, sddc_pack.window, sddc_pack.copy))
+	if (sddc_copy_base(b, sddc_pack.window, sddc_pack.copy)) {
+		atomic64_inc(&sddc_errors);
 		goto drop;
+	}
 	if (b->len == len && !memcmp(sddc_pack.window, stream, len)) {
 		*handle = (unsigned long)b | SDDC_BASE;
 		atomic64_inc(&sddc_aliases);
@@ -223,12 +256,14 @@ static void sddc_try_pack(unsigned long *handle, const u8 *stream, u32 len)
 	*handle = (unsigned long)c | SDDC_DELTA;
 	atomic64_inc(&sddc_deltas);
 replaced:
-	zs_free(memcomp_pools[0], old);
+	atomic64_add(len, &sddc_skipped_bytes);
+	packed = true;
 	goto done;
 drop:
 	sddc_drop_base(b);
 done:
 	mutex_unlock(&sddc_pack_lock);
+	return packed;
 }
 
 #ifdef CONFIG_SYSFS
@@ -241,6 +276,13 @@ static ssize_t sddc_show(struct kobject *kobj, struct kobj_attribute *attr,
 			  (long long)atomic64_read(&sddc_errors));
 }
 static struct kobj_attribute sddc_attr = __ATTR_RO(sddc);
+
+static ssize_t sddc_skipped_bytes_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%lld\n", (long long)atomic64_read(&sddc_skipped_bytes));
+}
+static struct kobj_attribute sddc_skipped_bytes_attr = __ATTR_RO(sddc_skipped_bytes);
 #endif
 #endif
 #endif

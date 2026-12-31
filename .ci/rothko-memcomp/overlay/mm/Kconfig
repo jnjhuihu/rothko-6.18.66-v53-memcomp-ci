@@ -183,12 +183,13 @@ config MI_RMAP_EFFICIENCY
 	  /sys/kernel/mm/lru_gen to 0 to turn it off for subsequent batches.
 
 config ROTHKO_RECLAIM_MONITOR
-	bool "Count direct reclaim latency on rothko"
+	bool "Track reclaim stalls and adapt low-priority readahead on rothko"
 	depends on MEMCOMP && LRU_GEN && SYSFS
 	help
-	  Report calls, elapsed nanoseconds and calls taking at least 16 ms
-	  in /sys/kernel/mm/lru_gen/direct_reclaim_stats. No process names,
-	  stack traces or task-specific data are collected.
+	  Count single and accumulated 16 ms stalls in 48 ms task windows.
+	  Under pressure, briefly limit speculative reads by low-priority
+	  app threads. The policy can be disabled independently through
+	  /sys/kernel/mm/lru_gen/reclaim_ra_enabled. Only totals are exposed.
 
 config MEMCOMP_DEBUG_STATS
 	bool "Debug statistics for memcomp"

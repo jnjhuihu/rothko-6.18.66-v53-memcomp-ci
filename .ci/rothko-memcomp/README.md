@@ -28,7 +28,7 @@ bash apply-and-build.sh /path/to/ws
 
 本分支的 memcomp 默认压缩器为 `lz4kds`。单页编码与差分编码来自 Huawei LZ4KD（Dual BSD/GPL），取自 devil966/android-gki-github-actions-ci-github-2 提交 `2d4234e98b9a9d32608a478c1dba49978660c4e3` 中的 0019 补丁。参考该仓库的 0020–0022 和 whitewhale0612 的算法说明。本分支针对 KG6 重新实现了 scomp 接口与跨页匹配层，未使用其他设备的内核二进制文件。
 
-后台回收在 1024 个桶中查找压缩流前缀。完全一致的流共享引用，有差异的流必须节省超过 128 字节且解码后逐字节相同才能改用差分。前台回收、匹配冲突、资源紧张或收益不足时保留普通 LZ4KD 对象。索引不会单独持有对象。读回时校验压缩流，写回前恢复独立完整的压缩流。该实现仍需实机压力测试。
+后台回收在 1024 个桶中查找压缩流前缀。完全一致的流共享引用，有差异的流必须节省超过 128 字节且解码后逐字节相同才能改用差分。前台回收、匹配冲突、资源紧张或收益不足时走原有的普通存储路径。索引不会单独持有对象。读回时校验压缩流，写回前恢复独立完整的压缩流。该实现仍需实机压力测试。
 
 启动后核对 `/sys/kernel/mm/memcomp/compressor`，应为 `lz4kds`。在内存压力下检查 `/sys/kernel/mm/memcomp/sddc` 的累计 aliases、deltas 和 errors。没有匹配时前两项可以为零。若 errors 增加，应立即停止测试并回退。启动参数 `memcomp.compressor=zstd` 可切换回原有压缩器，内核也保留初始化失败时的 zstd 后备路径。
 
@@ -40,7 +40,7 @@ bash apply-and-build.sh /path/to/ws
 
 - mi_mapcount_thres 默认 32。写 0 会从下一批关闭保护，16 到 4096 可调整阈值。只有普通压力下的全局 kswapd 回收参与。已映射且干净的单页文件缓存每 16 页最多延后回收 1 页。映射数达到阈值时请求重新激活，达到半数且具有工作集标记时请求暂留。大页、匿名页、脏页、直接回收、受限内存组回收、紧急回收和降级迁移使用原路径。
 - mi_rmap_stats 是本次开机以来的 activate 与 keep 请求数。实际处置仍受内核其他逻辑约束。
-- direct_reclaim_stats 参考 MiCode/Xiaomi_Kernel_OpenSource 的 shuntian-x-oss 提交 9e766bdbc268 中 drivers/xiaomi/mi_kernel_monitor/mm/mem.c 的 16 毫秒阈值。只累计全局直接回收调用次数、回收阶段总纳秒数和单次至少 16 毫秒的次数，不含调用前的节流等待。没有移植按任务归因或滚动窗口。各计数独立采样，适合对比一段时间内的差值。
+- direct_reclaim_stats 参考 MiCode/Xiaomi_Kernel_OpenSource 的 shuntian-x-oss 提交 9e766bdbc268 中 drivers/xiaomi/mi_kernel_monitor/mm/mem.c 的 16 毫秒阈值。只累计全局直接回收调用次数、回收阶段总纳秒数和单次至少 16 毫秒的次数，不含调用前的节流等待。固定时间窗单独统计。各计数独立采样，适合对比一段时间内的差值。
 
 这些改动仍需在 rothko 上对比实际后台留存、卡顿和耗电。不要将其他平台的硬件驱动或二进制模块混入此镜像。
 
@@ -49,3 +49,15 @@ bash apply-and-build.sh /path/to/ws
 全休眠与 AOD 走不同路径。亮度为零时保留峰值标记，AOD 亮度指令又绕过普通背光回调。本版在进入 AOD 时仅对仍处于峰值 HDR 的面板发送一次已有的退出命令，随后再写 AOD 亮度。保持原厂亮度表、恢复亮度和指纹校准参数，后续有效 HDR 亮度可重新进入峰值。
 
 在 disp-DSI-0 设备下只读 n12_state。aod_peak_exits 是本次开机从峰值进入 AOD 时请求退出的次数。普通 SDR 或全休眠路径不会递增。各字段仅是软件状态，不能确认面板已执行命令。用两种 N12 变体的回调模拟检查了 5,760 组 AOD 组合，包括重复进入、恢复正常亮度与再次进入 HDR。偏色、闪屏、指纹和功耗须在实机验证。
+
+## 回收等待与后台预读
+
+移植 MiCode 小米内存监控中的同一线程 48 ms 累计回收判定，参考 shuntian-x-oss 的 9e766bdbc268，文件 drivers/xiaomi/mi_kernel_monitor/mm/mem.c。本版保留原有 direct_reclaim_stats，另计节流等待，不改变 task_struct。以线程号和创建时间区分线程，使用 256 个固定槽位。冲突时重置，锁忙时放弃本次窗口采样。没有新增后台线程，不采集应用名或调用栈。
+
+在 /sys/kernel/mm/lru_gen/ 下读取 reclaim_window_stats。windows 是每个固定窗口内累计首次达到 16 ms 的次数。short_only 表示达到门槛前包含本次在内的各次回收均短于 16 ms。busy 是锁忙跳过次数，throttles 和 wait_ns 为进入节流等待路径的次数和累计纳秒。窗口和单次统计可能重叠，不能相加。窗口只统计非内核线程的全局直接回收，时间取每次回收的开始时刻。大于 48 ms 时重新开始窗口。
+
+出现上述累计停顿或单次长停顿后，后续 48 ms 内检查系统空闲页。低于各内存区高水位合计时，普通调度、nice 至少 10 的普通应用线程才会触发缩减。保留请求长度、至少 8 页及原上限一半中的最大值，不扩大窗口。已有的厂商限额优先。ra_trims 是缩减上限次数，ra_limit_pages 是上限累计缩减页数，不代表实际少读的页数。独立开关 reclaim_ra_enabled 默认 1，写 0 可关闭，写 1 恢复。原 IORap2 的 background_ra 仍默认关闭。
+
+## LZ4KDS 分配顺序
+
+仅在后台回收匹配成功时跳过完整压缩流的临时分配。差分节省超过 128 字节并通过全流读回比对后才提交。普通分配期间不持匹配工作区锁，建立基页时重新检查槽位。只读 /sys/kernel/mm/memcomp/sddc_skipped_bytes 为避免的临时压缩流累计字节数，含差分转换前的原始压缩长度，不等于常驻内存降幅。stat 的计费语义保持不变。
