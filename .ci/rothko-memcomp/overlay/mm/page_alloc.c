@@ -17,6 +17,7 @@
 
 #include <linux/stddef.h>
 #include <linux/mm.h>
+#include <linux/rothko_os4.h>
 #include <linux/highmem.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
@@ -4842,10 +4843,12 @@ __alloc_pages_direct_reclaim(gfp_t gfp_mask, unsigned int order,
 	unsigned long pflags;
 	bool drained = false;
 	bool skip_pcp_drain = false;
+	u64 mi_start = 0;
 	u64 stime = 0;
 
 	trace_android_vh_mm_direct_reclaim_enter(order);
 	trace_android_vh_mm_direct_reclaim_start(&stime);
+	mi_start = rothko_mem_start();
 	psi_memstall_enter(&pflags);
 	*did_some_progress = __perform_reclaim(gfp_mask, order, ac);
 	if (unlikely(!(*did_some_progress)))
@@ -4872,6 +4875,7 @@ retry:
 out:
 	psi_memstall_leave(&pflags);
 	trace_android_vh_mm_direct_reclaim_exit(*did_some_progress, retry_times);
+	rothko_mem_finish(ROTHKO_MEM_DIRECT, mi_start);
 	trace_android_vh_mm_direct_reclaim_end(order, stime);
 	return page;
 }
@@ -5150,6 +5154,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 	unsigned long alloc_start = jiffies;
 	unsigned long pages_reclaimed = 0;
 	int retry_loop_count = 0;
+	u64 mi_start = 0;
 	u64 stime = 0;
 	bool should_alloc_retry = false;
 	bool pfmemalloc_drained = false;
@@ -5186,6 +5191,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 		WARN_ON_ONCE(current->flags & PF_MEMALLOC);
 	}
 	trace_android_vh_alloc_pages_slowpath_start(&stime);
+	mi_start = rothko_mem_start();
 
 restart:
 	compaction_retries = 0;
@@ -5509,6 +5515,7 @@ got_pg:
 		page = NULL;
 		goto restart;
 	}
+	rothko_mem_finish(ROTHKO_MEM_SLOW, mi_start);
 	trace_android_vh_alloc_pages_slowpath_end(&gfp_mask, order, alloc_start,
 			stime, did_some_progress, pages_reclaimed, retry_loop_count);
 	return page;

@@ -16,6 +16,7 @@
 #include <linux/gfp.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
+#include <linux/rothko_os4.h>
 #include <linux/bio.h>
 #include <linux/swapops.h>
 #include <linux/writeback.h>
@@ -463,10 +464,12 @@ void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug)
 {
 	struct swap_info_struct *sis = __swap_entry_to_info(folio->swap);
 	unsigned long sis_flags = 0;
+	u64 mi_start = 0;
 	unsigned long swap_writepage_start;
 
 	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio), folio);
 	trace_android_vh_swap_writepage_start(&swap_writepage_start);
+	mi_start = rothko_mem_start();
 	/*
 	 * ->flags can be updated non-atomicially (scan_swap_map_slots),
 	 * but that will never affect SWP_FS_OPS, so the data_race
@@ -486,6 +489,7 @@ void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug)
 	else
 		swap_writepage_bdev_async(folio, sis);
 
+	rothko_mem_finish(ROTHKO_MEM_OUT, mi_start);
 	trace_android_vh_swap_writepage_end(&folio->page, swap_writepage_start);
 }
 
@@ -685,12 +689,14 @@ void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
 	bool workingset = folio_test_workingset(folio);
 	unsigned long pflags;
 	bool in_thrashing;
+	u64 mi_start = 0;
 	unsigned long swapin_start;
 
 	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio) && !synchronous, folio);
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 	VM_BUG_ON_FOLIO(folio_test_uptodate(folio), folio);
 	trace_android_vh_swapin_start(&swapin_start);
+	mi_start = rothko_mem_start();
 
 	/*
 	 * Count submission time as memory stall and delay. When the device
@@ -732,6 +738,7 @@ finish:
 		psi_memstall_leave(&pflags);
 	}
 	delayacct_swapin_end();
+	rothko_mem_finish(ROTHKO_MEM_IN, mi_start);
 	trace_android_vh_swapin_end(folio, swapin_start);
 }
 

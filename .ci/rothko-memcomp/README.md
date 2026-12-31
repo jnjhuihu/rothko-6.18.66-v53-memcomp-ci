@@ -56,7 +56,7 @@ bash apply-and-build.sh /path/to/ws
 
 在 /sys/kernel/mm/lru_gen/ 下读取 reclaim_window_stats。windows 是每个固定窗口内累计首次达到 16 ms 的次数。short_only 表示达到门槛前包含本次在内的各次回收均短于 16 ms。busy 是锁忙跳过次数，throttles 和 wait_ns 为进入节流等待路径的次数和累计纳秒。窗口和单次统计可能重叠，不能相加。窗口只统计非内核线程的全局直接回收，时间取每次回收的开始时刻。大于 48 ms 时重新开始窗口。
 
-出现上述累计停顿或单次长停顿后，后续 48 ms 内检查系统空闲页。低于各内存区高水位合计时，普通调度、nice 至少 10 的普通应用线程才会触发缩减。保留请求长度、至少 8 页及原上限一半中的最大值，不扩大窗口。已有的厂商限额优先。ra_trims 是缩减上限次数，ra_limit_pages 是上限累计缩减页数，不代表实际少读的页数。独立开关 reclaim_ra_enabled 默认 1，写 0 可关闭，写 1 恢复。原 IORap2 的 background_ra 仍默认关闭。
+出现上述累计停顿或单次长停顿后，后续 48 ms 内检查系统空闲页。低于各内存区高水位合计时，普通调度、nice 至少 10 的普通应用线程才会触发缩减。保留请求长度、至少 8 页及原上限一半中的最大值，不扩大窗口。已有的厂商限额优先。ra_trims 是缩减上限次数，ra_limit_pages 是上限累计缩减页数，不代表实际少读的页数。独立开关 reclaim_ra_enabled 默认 1，写 0 可关闭，写 1 恢复。IORap2 的 background_ra 和 timed 现已默认开启。
 
 ## LZ4KDS 分配顺序
 
@@ -78,3 +78,12 @@ bash apply-and-build.sh /path/to/ws
 - zms_stat 的 blocks、objects、compressed、shared、payload_bytes 分别为累计提交块数、对象数、压缩对象数、多对象共享块数及有效载荷字节。每个提交块为 4096 字节，不能换算成闪存芯片的实际写入量。quota_skips 和 backoff_skips 统计跳过次数。遇到设备空间不足、设备不可用或 I/O 错误时按 5、10、20、40、60 秒退避，成功回收后恢复。errors 统计触发退避的回合。packed_reads、cached、read_errors 覆盖两条策略的压缩块缺页读回，含缓存命中子集，独立于 sddc 的内存流校验计数。
 
 在同一设备上分别对比开关两种状态下的冷启动与后台切换、内存压力、swap 使用和功耗。若 sddc 中 errors、zms_stat 中 read_errors 增加，或出现应用闪退、软重启，停止测试，保留故障记录并退回已验证版本。
+
+## MT6989 内置优化与开关
+
+本分支按 4 KiB 页构建。下列功能随 Image.lz4 编入，默认开启。启动参数、系统服务和运行条件仍可影响实际行为。此处适配的是软件接口和算法子集，未加载外机型二进制。保留原有电源、温控及核心暂停限制。
+
+- 参考 [dada 的 RTG 与 perf_actuator](https://github.com/klarnet2009/dada-closed-modules/tree/3c6328d3485aa7a630fe39af99f5a7d3e6e4f58e/ported/rtg)。/dev/xr_perf_actuator 接收单线程和最多 15 个线程批量入组、CPU 掩码、0 至 1024 利用率提示及清组。组号 2 至 19，任务设 0 退组。设备权限 0600，要求 CAP_SYS_NICE。仅在有分组及偏好时参与公平调度唤醒，优先尊重已有选择，偏好无可用空闲核心时交回原调度器。未引入高通 WALT、QoS 投票或 HAL。/sys/module/perf_actuator/parameters/ 提供 enabled、members。METIS 的 speed_touch_enable 与 trace_motion_event 同时开启，仍需服务端发送事件。
+- 参考 [dynamic_readahead](https://github.com/klarnet2009/dada-closed-modules/tree/3c6328d3485aa7a630fe39af99f5a7d3e6e4f58e/ported/dynamic_readahead)。空闲页低于高水位时，普通 background cpuset 线程减少文件预读及 mmap 读入窗口。保留实际请求长度，三种预读限制不会在同一稳定窗口上叠加减半。/sys/module/dynamic_readahead/parameters/ 下 enable 和 ra_close_large_folio_enable 默认开启，stats 记录次数。fault_around 用于单独排除主用户 UID 10000 至 10511，写 0 清空。不自动排除系统进程。IORap2 默认按时间顺序记录 V3 范围，保留旧接口。
+- 参考 [MiCode 内存监控](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/9e766bdbc268e14a80c875f3c492632e19ec395b/drivers/xiaomi/mi_kernel_monitor/mm/mem.c)。/proc/mi_kernel/trace_mem/lat_info 按本机 METIS VIP、实时与其他线程分别统计直接回收、慢速分配和交换读写提交耗时。分界为 1、8、15 和 30 ms。均值按全部样本计算。锁竞争漏记计入 dropped_cnt。enable 控制开关，向 reset 写 1 清零。异步提交耗时不包括设备后续处理。没有添加迁移探针、堆栈跟踪或 CMA 统计。
+- [menu 短等待优化](https://github.com/whitewhale0612/android_kernel_common_oneplus_sm8750-C16/commit/7acde489a4a720eabce912e25c83e078642e1384)在 tick 已停且定时器不超过两个节拍时保留短期预测。只在 menu 为当前 governor 时起效。较浅的休眠可能增加待机能耗。请核对实机功耗、启动用时、交换错误计数和系统服务兼容性。

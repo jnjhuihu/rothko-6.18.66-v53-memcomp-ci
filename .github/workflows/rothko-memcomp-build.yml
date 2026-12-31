@@ -425,6 +425,12 @@ jobs:
           grep -aFq 'zms_stat' Image
           grep -aFq 'zms_life_level' Image
           grep -aFq 'zms_quota_day' Image
+          grep -aFq 'xr_perf_actuator' Image
+          grep -aFq 'ra_close_large_folio_enable' Image
+          grep -aFq 'read_cuts=%lld mmap_cuts=%lld' Image
+          grep -aFq 'swap_writepage_cnt' Image
+          grep -aFq 'trace_mem' Image
+          grep -aFq 'speed_touch_enable' Image
           grep -aFq 'packed_reads=%lld cached=%lld read_errors=%lld' Image
           grep -Fx 'CONFIG_SWAP=y' config.effective
           grep -Fx '# CONFIG_ZRAM is not set' config.effective
@@ -439,11 +445,11 @@ jobs:
           grep '^CONFIG_CMDLINE=' config.effective | grep -vF 'clk_ignore_unused'
           grep -Fx '# CONFIG_MTK_APUSYS_DEBUG is not set' config.effective
           echo "Verified 0014 LZ4 round trip, hardware DONE, IORap2 and MML1"
-          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
+          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP CPU_IDLE_GOV_MENU ROTHKO_DYNAMIC_READAHEAD ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_METIS MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
           printf '6.18.70-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nzms=memcomp-v35\nzms_default=on\nzms_quota_bytes=0\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
+          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nzms=memcomp-v35\nzms_default=on\nzms_quota_bytes=0\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=on\niorap_timed=on\ndynamic_readahead=on\nerofs_bypass=on\nspeed_touch=on\nrtg=on\ntrace_mem=on\nmenu_short=on\nplatform=639b72a303c2\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
@@ -451,7 +457,7 @@ jobs:
       - name: Upload Image.lz4 only
         uses: actions/upload-artifact@v7
         with:
-          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-ZMS-Image.lz4-${{ github.run_id }}
+          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-ZMS-RTG-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error

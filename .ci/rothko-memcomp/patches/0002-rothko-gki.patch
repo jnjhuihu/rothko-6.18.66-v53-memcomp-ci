@@ -1,5 +1,5 @@
 diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
-index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..bb3628cfddf510d17cb0f64aa59b974fa19d6eb9 100644
+index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..893727ebbcd683ac499b993f94eeabb0158793e6 100644
 --- a/arch/arm64/configs/rothko_gki.fragment
 +++ b/arch/arm64/configs/rothko_gki.fragment
 @@ -1,7 +1,7 @@
@@ -41,3 +41,13 @@ index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..bb3628cfddf510d17cb0f64aa59b974f
  CONFIG_ZSMALLOC_CHAIN_SIZE=16
  
  # Rebuilt peripheral and native GT9916 touch input paths.
+@@ -309,6 +321,9 @@ CONFIG_ROTHKO_TASK_TURBO=y
+ CONFIG_ROTHKO_CPUQOS=y
+ CONFIG_ROTHKO_CORE_CTL=y
+ CONFIG_ROTHKO_IORAP=y
++CONFIG_ROTHKO_OS4_RTG=y
++CONFIG_ROTHKO_DYNAMIC_READAHEAD=y
++CONFIG_ROTHKO_MI_TRACE_MEM=y
+ CONFIG_ROTHKO_XIAOMI_PROC_NODES=y
+ 
+ # Built-in practical USB/network/BT/PPP/GNSS/PTP drivers for monolithic single-boot image.

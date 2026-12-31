@@ -11,6 +11,30 @@ index f5fb11e7f439b012a75051fa5c353c2c3569cd72..4d57262f9d3a5040a43bf6f084ac3490
  CONFIG_MT6989_OPP_CAPACITY=y
  CONFIG_MTK_ROTHKO_THERMAL_INTERFACE=y
  CONFIG_ROTHKO_CPU_FREQ_GOV_SUGOV_EXT=y
+diff --git a/drivers/cpuidle/governors/menu.c b/drivers/cpuidle/governors/menu.c
+index d50fb883f75ca6fc4fec0ef5f5422f4b7925e9db..5e371771ee0719b4266b058321e2a5c0e52d3987 100644
+--- a/drivers/cpuidle/governors/menu.c
++++ b/drivers/cpuidle/governors/menu.c
+@@ -260,14 +260,12 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
+ 		/* Use the lowest expected idle interval to pick the idle state. */
+ 		predicted_ns = min((u64)timer_us * NSEC_PER_USEC, predicted_ns);
+ 		/*
+-		 * If the tick is already stopped, the cost of possible short
+-		 * idle duration misprediction is much higher, because the CPU
+-		 * may be stuck in a shallow idle state for a long time as a
+-		 * result of it.  In that case, say we might mispredict and use
+-		 * the known time till the closest timer event for the idle
+-		 * state selection.
++		 * A nearby timer already bounds a shallow-state misprediction
++		 * after tick stop. Keep the short prediction in that window.
++		 * Adapted from whitewhale0612 SM8750 v3.5, 7acde489a4a7.
+ 		 */
+-		if (tick_nohz_tick_stopped() && predicted_ns < TICK_NSEC)
++		if (tick_nohz_tick_stopped() && predicted_ns < TICK_NSEC &&
++		    data->next_timer_ns > 2 * TICK_NSEC)
+ 			predicted_ns = data->next_timer_ns;
+ 	} else {
+ 		/*
 diff --git a/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h b/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
 index eac9caf2af041c66a96be5cf576e441fb9396eca..58b8ef8c5693146b24c7f2bad55ec56c56c2c83c 100644
 --- a/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
@@ -202,11 +226,55 @@ index d835cf27b71bf71537bbc93b13efdafe71a217fc..df3e8f3aabd58dbcebc95100b34d8f8b
  		return true;
  	return false;
  }
+diff --git a/drivers/misc/xiaomi_nodes/Kconfig b/drivers/misc/xiaomi_nodes/Kconfig
+index 6354a6dc60356d3c58d4c3ec447172ef09cbb187..7145fc8b76bf9a18a139f3dd4b5e8eadf822628e 100644
+--- a/drivers/misc/xiaomi_nodes/Kconfig
++++ b/drivers/misc/xiaomi_nodes/Kconfig
+@@ -36,4 +36,27 @@ config ROTHKO_XIAOMI_PROC_NODES
+ 	  repeated ENOENT stack traces without changing scheduler or boost
+ 	  behaviour.
+ 
++config ROTHKO_OS4_RTG
++	bool "Xiaomi related thread group hints for the fair scheduler"
++	depends on SMP && ANDROID_VENDOR_HOOKS && TRACEPOINTS
++	help
++	  Support the five task group commands on /dev/xr_perf_actuator.
++	  Only privileged callers may supply soft preferences. Idle CPUs
++	  must be online, unpaused, allowed and able to run the task.
++
++config ROTHKO_DYNAMIC_READAHEAD
++	bool "Background cpuset read-ahead control"
++	depends on CPUSETS && ANDROID_VENDOR_HOOKS && TRACEPOINTS
++	help
++	  Limit speculative read-ahead and mmap read-around under memory
++	  pressure. Also provide per-app fault-around opt-out and a separate
++	  EROFS large-folio fallback switch under dynamic_readahead.
++
++config ROTHKO_MI_TRACE_MEM
++	bool "Xiaomi memory latency histograms"
++	depends on PROC_FS && 64BIT
++	help
++	  Report allocator, reclaim and swap latency by priority through
++	  /proc/mi_kernel/trace_mem. This is a subset of mi_kernel_monitor.
++
+ endif # ROTHKO_XIAOMI_NODES
+diff --git a/drivers/misc/xiaomi_nodes/Makefile b/drivers/misc/xiaomi_nodes/Makefile
+index 6d551e8642d6d3b8c212bb9bead9439d7fffe54a..3950c1065e9591390f704c0f6e3e6a2808cdfb97 100644
+--- a/drivers/misc/xiaomi_nodes/Makefile
++++ b/drivers/misc/xiaomi_nodes/Makefile
+@@ -10,3 +10,7 @@ obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
+ 					   rothko_simtray.o \
+ 					   rothko_mi_t1_gpio.o \
+ 					   rothko_wifi_gpio.o
++
++obj-$(CONFIG_ROTHKO_OS4_RTG)		+= perf_actuator.o
++obj-$(CONFIG_ROTHKO_DYNAMIC_READAHEAD)	+= dynamic_readahead.o
++obj-$(CONFIG_ROTHKO_MI_TRACE_MEM)	+= mi_kernel_monitor.o
 diff --git a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda44c0edbc 100644
+index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415371eda63 100644
 --- a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
 +++ b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-@@ -1,160 +1,1014 @@
+@@ -1,160 +1,1036 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * Xiaomi Launch Boost (/dev/iorap_dev) compatibility driver for Linux 6.18.
@@ -254,6 +322,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +#include <linux/pid.h>
 +#include <linux/proc_fs.h>
 +#include <linux/rcupdate.h>
++#include <linux/rothko_os4.h>
 +#include <linux/sched/signal.h>
 +#include <linux/seq_file.h>
 +#include <linux/slab.h>
@@ -303,10 +372,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +	__le32 reserved3;
 +	__u8 payload[];
 +};
- 
--#define LB_IOC_MAGIC		'L'
--#define LB_DRIVER_VERSION_V3	0x00030000U
--#define LB_PREREAD_HDR_SIZE	264U
++
 +struct iorap2_v3_seq_file {
 +	__le32 mtime_sec;
 +	__u8 metadata[20];
@@ -317,32 +383,25 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +	__le32 reserved1;
 +	__le64 bitmap[];
 +};
- 
--struct lb_preread_hdr {
--	u8 raw[LB_PREREAD_HDR_SIZE];
++
 +struct iorap2_v3_range {
 +	__le16 file_index;
 +	__le16 reserved;
 +	__le32 first_page;
 +	__le32 end_page_exclusive;
- };
- 
--#define LB_GET_PREREAD_SIZE	_IOWR(LB_IOC_MAGIC, 0x07, struct lb_preread_hdr)
--#define LB_GET_PREREAD_INFO	_IOWR(LB_IOC_MAGIC, 0x08, struct lb_preread_hdr)
--#define LB_GET_VERSION		_IOR(LB_IOC_MAGIC, 0x14, u32)
++};
++
 +struct iorap2_legacy_key {
 +	__le32 uid;
 +	__le32 reserved;
 +	char package[IORAP2_V3_NAME_BYTES];
 +};
- 
--static atomic_t iorap_open_count = ATOMIC_INIT(0);
++
 +struct iorap2_legacy_size {
 +	struct iorap2_legacy_key key;
 +	__le64 total_bytes;
 +};
- 
--static int iorap_open(struct inode *inode, struct file *filp)
++
 +struct iorap2_legacy_record {
 +	struct iorap2_legacy_key key;
 +	__le32 file_count;
@@ -361,7 +420,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +	__le32 reserved1;
 +	__le64 bitmap[];
 +};
-+
+ 
+-#define LB_IOC_MAGIC		'L'
+-#define LB_DRIVER_VERSION_V3	0x00030000U
+-#define LB_PREREAD_HDR_SIZE	264U
 +#define IORAP2_SESSIONS		2
 +#define IORAP2_RECORDS		12
 +#define IORAP2_FILES		48
@@ -370,7 +432,9 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +#define IORAP2_RECORD_BYTES	SZ_512K
 +#define IORAP2_SESSION_TTL	(10 * HZ)
 +#define IORAP2_SIZE_BYTES	offsetof(struct iorap2_v3_query, file_count)
-+
+ 
+-struct lb_preread_hdr {
+-	u8 raw[LB_PREREAD_HDR_SIZE];
 +static_assert(PAGE_SHIFT == IORAP2_V3_PAGE_SHIFT);
 +static_assert(sizeof(struct iorap2_v3_collect) == 0x108);
 +static_assert(IORAP2_SIZE_BYTES == 0x118);
@@ -385,8 +449,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +struct iorap2_key {
 +	kuid_t uid;
 +	char package[IORAP2_V3_NAME_BYTES];
-+};
-+
+ };
+ 
+-#define LB_GET_PREREAD_SIZE	_IOWR(LB_IOC_MAGIC, 0x07, struct lb_preread_hdr)
+-#define LB_GET_PREREAD_INFO	_IOWR(LB_IOC_MAGIC, 0x08, struct lb_preread_hdr)
+-#define LB_GET_VERSION		_IOR(LB_IOC_MAGIC, 0x14, u32)
 +struct iorap2_source {
 +	struct file *file;
 +	char path[IORAP2_V3_NAME_BYTES];
@@ -398,13 +465,15 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +	u32 legacy_offset;
 +	int wire_index;
 +};
-+
+ 
+-static atomic_t iorap_open_count = ATOMIC_INIT(0);
 +struct iorap2_event {
 +	u32 first;
 +	u32 end;
 +	u16 file;
 +};
-+
+ 
+-static int iorap_open(struct inode *inode, struct file *filp)
 +struct iorap2_capture {
 +	struct iorap2_key key;
 +	struct pid *pid;
@@ -448,8 +517,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +static u64 iorap2_served;
 +static struct proc_dir_entry *iorap2_proc;
 +static bool enabled = true;
-+static bool timed;
-+static bool background_ra;
++static bool timed = true;
++static bool background_ra = true;
 +static unsigned long free_high;
 +static atomic64_t ra_reductions = ATOMIC64_INIT(0);
 +static u64 queries, misses, empty, expired, served_v3, served_legacy;
@@ -469,28 +538,45 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +
 +/*
 + * Inspired by OPlus dynamic_readahead (MT6993). No OPlus UX dependencies.
-+ * Opt in only. Preserve large explicit IO and tiny windows. Only trim
++ * Preserve explicit IO and tiny windows on built-in kernels. Only trim
 + * normal-policy, low-priority app threads under system-wide pressure.
 + */
-+static void trim_background_ra(void *unused, struct readahead_control *rac,
-+			       unsigned long *limit)
++static void trim_background_ra(struct readahead_control *rac,
++			       unsigned long *limit, unsigned long requested)
 +{
 +	unsigned long window;
 +
 +	if (!READ_ONCE(background_ra) || !rac || !rac->ra || !rac->file ||
-+	    !limit || *limit <= 8 || READ_ONCE(current->policy) != SCHED_NORMAL ||
++	    !limit || !requested || requested >= *limit || *limit <= 8 ||
++	    READ_ONCE(current->policy) != SCHED_NORMAL ||
 +	    task_nice(current) < 10 || !app_uid(current_uid()))
 +		return;
 +	window = READ_ONCE(rac->ra->ra_pages);
-+	if (!window || *limit > window ||
++	if (!window || *limit != window ||
 +	    global_zone_page_state(NR_FREE_PAGES) >= free_high)
 +		return;
-+	*limit = max(8UL, *limit / 2);
++	*limit = max(requested, max(8UL, *limit / 2));
 +	atomic64_inc(&ra_reductions);
 +}
 +
-+static bool iorap2_authorized(void)
++#ifdef MODULE
++static void iorap2_ra_hook(void *unused, struct readahead_control *rac,
++			   unsigned long *limit)
 +{
++	trim_background_ra(rac, limit, 1);
++}
++#else
++void rothko_iorap_ra(struct readahead_control *rac, unsigned long *limit,
++		     unsigned long requested)
++{
++	trim_background_ra(rac, limit, requested);
+ }
++#endif
+ 
+-static int iorap_release(struct inode *inode, struct file *filp)
++static bool iorap2_authorized(void)
+ {
+-	atomic_dec_if_positive(&iorap_open_count);
 +	kuid_t uid = current_euid();
 +
 +	return uid_eq(uid, GLOBAL_ROOT_UID) || uid_eq(uid, KUIDT_INIT(1000));
@@ -684,12 +770,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +	kvfree(record->legacy.wire);
 +	kfree(record->legacy.mtimes);
 +	memset(record, 0, sizeof(*record));
- }
- 
--static int iorap_release(struct inode *inode, struct file *filp)
++}
++
 +static void drop_all(void)
- {
--	atomic_dec_if_positive(&iorap_open_count);
++{
 +	unsigned int i;
 +
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++)
@@ -734,7 +818,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +static void iorap2_publish(struct iorap2_capture *capture,
 +			   struct iorap2_v3_query *wire, size_t size,
 +			   struct iorap2_legacy legacy)
- {
++{
 +	struct iorap2_record *record, *victim = &iorap2_records[0];
 +	unsigned int i;
 +
@@ -760,7 +844,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +}
 +
 +static int iorap2_compile(struct iorap2_capture *capture)
-+{
+ {
 +	bool real = READ_ONCE(timed);
 +	struct iorap2_legacy legacy = {};
 +	struct iorap2_v3_query *wire;
@@ -1058,12 +1142,12 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +		client->generation = 0;
 +		queries++;
 +		if (get_user(first, (u32 __user *)arg))
-+			return -EFAULT;
+ 			return -EFAULT;
 +		/* V3 starts with mode plus padding. Legacy starts with the UID. */
 +		legacy = first >= 10000;
 +		if (copy_from_user(&request, arg, legacy ? sizeof(request.key) :
 +				   IORAP2_SIZE_BYTES))
- 			return -EFAULT;
++			return -EFAULT;
 +	} else {
 +		if (!client->generation)
 +			return -EAGAIN;
@@ -1278,16 +1362,20 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +		goto unregister_map;
 +	for_each_populated_zone(zone)
 +		free_high += high_wmark_pages(zone);
-+	ret = register_trace_android_vh_ra_tuning_max_page(trim_background_ra, NULL);
++#ifdef MODULE
++	ret = register_trace_android_vh_ra_tuning_max_page(iorap2_ra_hook, NULL);
 +	if (ret)
 +		goto unregister_fault;
++#endif
 +	ret = misc_register(&iorap2_device);
 +	if (!ret) {
 +		pr_info("rothko: IORap2 V3 launch recorder ready\n");
 +		return 0;
 +	}
-+	unregister_trace_android_vh_ra_tuning_max_page(trim_background_ra, NULL);
++#ifdef MODULE
++	unregister_trace_android_vh_ra_tuning_max_page(iorap2_ra_hook, NULL);
 +unregister_fault:
++#endif
 +	unregister_trace_android_vh_filemap_fault_start(iorap2_fault, NULL);
 +unregister_map:
 +	unregister_trace_android_vh_filemap_map_pages(iorap2_map, NULL);
@@ -1304,7 +1392,9 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +static void __exit iorap2_exit(void)
 +{
 +	misc_deregister(&iorap2_device);
-+	unregister_trace_android_vh_ra_tuning_max_page(trim_background_ra, NULL);
++#ifdef MODULE
++	unregister_trace_android_vh_ra_tuning_max_page(iorap2_ra_hook, NULL);
++#endif
 +	proc_remove(iorap2_proc);
 +	unregister_trace_android_vh_filemap_fault_start(iorap2_fault, NULL);
 +	unregister_trace_android_vh_filemap_map_pages(iorap2_map, NULL);
@@ -1319,6 +1409,23 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..c6d80495c7c5f6023d5921e4e2039bda
 +module_exit(iorap2_exit);
  MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("Rothko HyperOS IORap2 V3 launch recorder");
+diff --git a/drivers/misc/xiaomi_nodes/xiaomi_metis.c b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
+index 5137437a725cd2dbf35910f4e835733dc735b3d8..2c829f591a765dd02f881c775d1383f990938502 100644
+--- a/drivers/misc/xiaomi_nodes/xiaomi_metis.c
++++ b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
+@@ -135,10 +135,10 @@ module_param(mi_async_binder_link_enable, uint, 0664);
+ static unsigned int is_break_enable;
+ module_param(is_break_enable, uint, 0664);
+ 
+-static unsigned int speed_touch_enable;
++static unsigned int speed_touch_enable = 1;
+ module_param(speed_touch_enable, uint, 0664);
+ 
+-static unsigned int trace_motion_event;
++static unsigned int trace_motion_event = 1;
+ module_param(trace_motion_event, uint, 0664);
+ 
+ static int cold_start_app_tgid;
 diff --git a/drivers/power/supply/rothko_pd_cp.c b/drivers/power/supply/rothko_pd_cp.c
 index 7f3710e09667819becd1566dcafb135552b8b869..5aff8d0495d3626836d9ffe011bb6ec560ef945e 100644
 --- a/drivers/power/supply/rothko_pd_cp.c
@@ -1423,6 +1530,75 @@ index 156b227ff3b656a63446c35bf3063b45eaee6d12..3f9cd685d74cb70373a842e1382442a3
  
  	policy->governor_data = sg_policy;
  	sg_policy->tunables = tunables;
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 19a03bf4301d8087949cb28966b35d3d51542639..bae3356df2c97da926e2d3e77ca22cfc976fda95 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -57,6 +57,7 @@
+ #include "sched.h"
+ #include <linux/rothko_metis.h>
+ #include <linux/rothko_sched.h>
++#include <linux/rothko_os4.h>
+ #include "stats.h"
+ #include "autogroup.h"
+ 
+@@ -8988,6 +8989,42 @@ static int metis_select_cpu(struct task_struct *p, int prev_cpu)
+ }
+ #endif
+ 
++#ifdef CONFIG_ROTHKO_OS4_RTG
++/* Soft group hints apply only after vendor, WF_CURRENT_CPU and METIS
++ * selection. Never force a busy CPU or update affinity, clamps or votes.
++ */
++static int rothko_rtg_select_cpu(struct task_struct *p, int prev_cpu)
++{
++	unsigned long need, best_cap = ULONG_MAX;
++	u32 mask, util;
++	int cpu, best = -1;
++
++	if (!rothko_rtg_preference(p, &mask, &util))
++		return -1;
++	need = max_t(unsigned long, task_util_est(p), util);
++	for_each_cpu_and(cpu, p->cpus_ptr, cpu_active_mask) {
++		unsigned long cap, load;
++
++		if ((mask && (cpu >= 32 || !(mask & BIT(cpu)))) ||
++		    rothko_cpu_paused(cpu) || !available_idle_cpu(cpu) ||
++		    !task_fits_cpu(p, cpu))
++			continue;
++		cap = min_t(unsigned long, capacity_of(cpu),
++			    get_actual_cpu_capacity(cpu));
++		if (cap < need || cap > best_cap)
++			continue;
++		load = cpu_util_without(cpu, p) + cpu_util_rt(cpu_rq(cpu));
++		if (load >= cap || need > cap - load)
++			continue;
++		if (cap < best_cap || cpu == prev_cpu) {
++			best = cpu;
++			best_cap = cap;
++		}
++	}
++	return best;
++}
++#endif
++
+ /*
+  * select_task_rq_fair: Select target runqueue for the waking task in domains
+  * that have the relevant SD flag set. In practice, this is SD_BALANCE_WAKE,
+@@ -9036,6 +9073,13 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
+ 		target_cpu = metis_select_cpu(p, prev_cpu);
+ 		if (target_cpu >= 0)
+ 			return target_cpu;
++#endif
++#ifdef CONFIG_ROTHKO_OS4_RTG
++		if (unlikely(READ_ONCE(rothko_rtg_members))) {
++			target_cpu = rothko_rtg_select_cpu(p, prev_cpu);
++			if (target_cpu >= 0)
++				return target_cpu;
++		}
+ #endif
+ 		if (!is_rd_overutilized(this_rq()->rd)) {
+ 			new_cpu = find_energy_efficient_cpu(p, prev_cpu, sync);
 diff --git a/scripts/setlocalversion b/scripts/setlocalversion
 index d18586c39a89fa203e90116930f3d7dc6baaec42..4c5547bb70128cfc14316e4d1455ed8ef13c2324 100755
 --- a/scripts/setlocalversion
