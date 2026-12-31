@@ -51,6 +51,9 @@ static unsigned int mc16_writeback_batch_used;
 static unsigned int mc16_writeback_members_used;
 static unsigned int mc16_writeback_open_first;
 static unsigned int mc16_writeback_open_bytes;
+static bool mc16_zms_active;
+/* Only W's owner uses this scratch and only before handing off the folio. */
+static u8 mc16_writeback_scratch[PAGE_SIZE] __aligned(PAGE_SIZE);
 
 /* Test seams preserve the production allocator, submit and backing APIs. */
 static int mc16_writeback_folio_alloc(struct folio **folio, swp_entry_t *swap)
@@ -205,12 +208,12 @@ static int mc16_writeback_write_slot(unsigned int first, unsigned int nr)
 		.sync_mode = WB_SYNC_NONE,
 	};
 	struct mc16_writeback_slot *s;
-	bool packed = nr > 1;
+	bool packed;
 	unsigned int off = 0, i;
 	struct folio *folio;
 	swp_entry_t swap;
 	void *dst;
-	u8 *local_copy;
+	u8 *local_copy = mc16_writeback_scratch;
 	int ret;
 
 	lockdep_assert_held(&memcomp_writeback_lock);
@@ -219,14 +222,14 @@ static int mc16_writeback_write_slot(unsigned int first, unsigned int nr)
 			 first > mc16_writeback_members_used ||
 			 nr > mc16_writeback_members_used - first))
 		return -EIO;
-	local_copy = kmalloc(PAGE_SIZE, GFP_KERNEL);
-	if (!local_copy)
-		return -ENOMEM;
+	/* A standalone compressed stream is also a valid packed image.
+	 * Readers use the saved packed bit even after policy is disabled.
+	 */
+	packed = nr > 1 || (mc16_zms_active &&
+			    mc16_writeback_members[first].length < PAGE_SIZE);
 	ret = mc16_writeback_folio_alloc(&folio, &swap);
-	if (ret) {
-		kfree(local_copy);
+	if (ret)
 		return ret;
-	}
 
 	dst = kmap_local_folio(folio, 0);
 	for (i = first; i < first + nr; i++) {
@@ -285,7 +288,6 @@ static int mc16_writeback_write_slot(unsigned int first, unsigned int nr)
 	if (ret) {
 		memcomp_drop_swapcache_folio(folio, false);
 		memcomp_slot_put(swap);
-		kfree(local_copy);
 		return ret;
 	}
 
@@ -299,9 +301,10 @@ static int mc16_writeback_write_slot(unsigned int first, unsigned int nr)
 	};
 	if (packed)
 		memcomp_debug_inc(&memcomp_writeback_packed_slots);
-	kfree(local_copy);
 	return 0;
 }
+
+#include "zms.h"
 
 static int mc16_writeback_close_open(void)
 {
@@ -340,6 +343,8 @@ static inline int mc16_writeback_stage(struct mc16_writeback_member *staged)
 		ret = -ENOBUFS;
 		goto abort;
 	}
+	if (mc16_zms_active)
+		return mc16_zms_stage(staged);
 	nr = mc16_writeback_members_used - mc16_writeback_open_first;
 	if (!memcomp_writeback_pack_fits(nr, mc16_writeback_open_bytes,
 					 staged->length)) {
@@ -371,7 +376,7 @@ static inline int mc16_writeback_batch_flush(unsigned long *freedp)
 	int ret;
 
 	lockdep_assert_held(&memcomp_writeback_lock);
-	ret = mc16_writeback_close_open();
+	ret = mc16_zms_active ? mc16_zms_flush() : mc16_writeback_close_open();
 	if (memcomp_writeback_plugged) {
 		swap_write_unplug(memcomp_writeback_plugged);
 		memcomp_writeback_plugged = NULL;

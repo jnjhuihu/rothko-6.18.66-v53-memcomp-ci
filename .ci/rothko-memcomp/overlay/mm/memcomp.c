@@ -3648,14 +3648,10 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
  * Writeback: cold payloads leave the pool for real swap slots, and each
  * slot is written in whichever form costs the device less.
  *
- * Consecutive cold payloads are gathered into one open page.  When the
- * next one does not fit, the page is closed: if it gathered two or more,
- * their compressed bytes go out back to back in one slot; if it gathered
- * only one, that one is decompressed and written as its original page,
- * exactly as a raw writeback would.  So a slot is only ever packed when
- * packing saves a whole slot, and a packed slot is never worse than the
- * raw pages it replaces: the write is the same one page, and a fault on
- * it is the same one-page read plus a decompression.
+ * ZMS groups cold compressed objects across several open slots on 4K
+ * builds. Even one compressed stream may be stored directly. With ZMS
+ * off, the single open page is sealed on overflow and a lone payload is
+ * decompressed for writeback. Both use the same tagged backing format.
  *
  * The slot's swap count is its reference count - each entry living in it
  * owns one - so nothing describes a packed slot beyond the entries
@@ -3889,6 +3885,8 @@ static int memcomp_read_swapped_page(swp_entry_t swap, bool packed,
 	folio_lock(folio);
 	if (!folio_test_uptodate(folio)) {
 		memcomp_drop_swapcache_folio(folio, false);
+		if (packed)
+			atomic64_inc(&mc16_zms_read_errors);
 		memcomp_debug_inc(&memcomp_swapped_read_error);
 		return -EIO;
 	}
@@ -3899,6 +3897,15 @@ static int memcomp_read_swapped_page(swp_entry_t swap, bool packed,
 	src = kmap_local_folio(folio, 0);
 	ret = memcomp_decode_slot(src, packed, off, length, dst);
 	kunmap_local(src);
+	if (packed) {
+		if (ret) {
+			atomic64_inc(&mc16_zms_read_errors);
+		} else {
+			atomic64_inc(&mc16_zms_reads);
+			if (!allocated)
+				atomic64_inc(&mc16_zms_hits);
+		}
+	}
 	if (ret)
 		memcomp_debug_inc(&memcomp_swapped_read_error);
 
@@ -6146,7 +6153,17 @@ static struct kobj_attribute execution_events_attr =
 	__ATTR_RO(execution_events);
 #endif
 
+#ifdef CONFIG_SWAP
+#include "memcomp/zms_sysfs.h"
+#endif
+
 static struct attribute *memcomp_attrs[] = {
+#ifdef CONFIG_SWAP
+	&zms_enabled_attr.attr,
+	&zms_quota_day_attr.attr,
+	&zms_life_level_attr.attr,
+	&zms_stat_attr.attr,
+#endif
 	&stat_attr.attr,
 	&compressor_attr.attr,
 #ifdef CONFIG_CRYPTO_LZ4KD

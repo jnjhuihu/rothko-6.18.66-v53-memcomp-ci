@@ -12,8 +12,17 @@ mc16_writeback_drain_queue(int nid, struct memcomp_lru *fifo,
 			   int *write_retp, bool *attemptedp)
 {
 	unsigned long scanned = 0;
+	int gate;
 
 	lockdep_assert_held(&memcomp_writeback_lock);
+	/* Drain an existing open batch with the layout that owns it. */
+	if (!mc16_writeback_members_used && !mc16_writeback_batch_used) {
+		gate = mc16_zms_begin(ktime_get_boottime_seconds());
+		if (gate) {
+			*write_retp = gate;
+			return 0;
+		}
+	}
 	while (scanned < limit) {
 		struct mc16_writeback_member staged = { };
 		struct memcomp_ref ref;
@@ -77,6 +86,7 @@ mc16_writeback_drain_queue(int nid, struct memcomp_lru *fifo,
 		if (ret == -ENOSPC)
 			memcomp_reclaim_writeback_stop(nid);
 	}
+	mc16_zms_end(*write_retp, *freedp, ktime_get_boottime_seconds());
 	return scanned;
 }
 #endif /* CONFIG_SWAP */

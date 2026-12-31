@@ -421,6 +421,13 @@ jobs:
           grep -aFq 'reclaim_ra_enabled' Image
           grep -aFq 'ra_limit_pages=%lld' Image
           grep -aFq 'sddc_skipped_bytes' Image
+          grep -aFq 'zms_enabled' Image
+          grep -aFq 'zms_stat' Image
+          grep -aFq 'zms_life_level' Image
+          grep -aFq 'zms_quota_day' Image
+          grep -aFq 'packed_reads=%lld cached=%lld read_errors=%lld' Image
+          grep -Fx 'CONFIG_SWAP=y' config.effective
+          grep -Fx '# CONFIG_ZRAM is not set' config.effective
           grep -aFq 'aliases=%lld deltas=%lld errors=%lld' Image
           grep -Fx 'CONFIG_CRYPTO_LZ4KD=y' config.effective
           grep -Fx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"' config.effective
@@ -436,7 +443,7 @@ jobs:
             grep -Fx "CONFIG_$option=y" config.effective
           done
           printf '6.18.70-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
+          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nzms=memcomp-v35\nzms_default=on\nzms_quota_bytes=0\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=off\nplatform=639b72a303c2\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
@@ -444,7 +451,7 @@ jobs:
       - name: Upload Image.lz4 only
         uses: actions/upload-artifact@v7
         with:
-          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-Image.lz4-${{ github.run_id }}
+          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-ZMS-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error
