@@ -2437,16 +2437,20 @@ static void mtk_chg_get_tchg(struct mtk_charger *info)
 }
 
 static bool charger_check_status(struct mtk_charger *info, bool temperature_valid,
-				 bool soc_hold)
+				 bool is_charger_on, bool *soc_hold)
 {
 	bool charging = true;
 	bool chg_dev_chgen = true, policy_ok;
+	/* A failed power-path retry is not a cable detach. */
+	bool attached = is_charger_on || info->chr_type != POWER_SUPPLY_TYPE_UNKNOWN;
 	int temperature;
 	struct battery_thermal_protection_data *thermal;
 	int uisoc = 0;
 
-	if (get_charger_type(info) == POWER_SUPPLY_TYPE_UNKNOWN)
+	if (get_charger_type(info) == POWER_SUPPLY_TYPE_UNKNOWN) {
+		*soc_hold = mt6375_sync_soc_limit(info->chg1_dev, attached, false);
 		return false;
+	}
 
 	temperature = info->battery_temp;
 	thermal = &info->thermal;
@@ -2531,7 +2535,12 @@ static bool charger_check_status(struct mtk_charger *info, bool temperature_vali
 		charging = false;
 stop_charging:
 	policy_ok = charging;
-	if (soc_hold)
+	*soc_hold = mt6375_sync_soc_limit(info->chg1_dev, attached,
+			policy_ok && is_charger_on && !is_disable_charger(info) &&
+			!info->water_detected && READ_ONCE(info->cmd_pp) != 0 &&
+			READ_ONCE(info->enable_pp[CHG1_SETTING]) &&
+			!READ_ONCE(info->force_disable_pp[CHG1_SETTING]));
+	if (*soc_hold)
 		charging = false;
 	mtk_battery_notify_check(info);
 
@@ -3086,10 +3095,8 @@ static int charger_routine_thread(void *arg)
 
 		check_battery_exist(info);
 		check_dynamic_mivr(info);
-		/* A failed power-path retry is not a cable detach. */
-		soc_hold = mt6375_sync_soc_limit(info->chg1_dev,
-				is_charger_on || info->chr_type != POWER_SUPPLY_TYPE_UNKNOWN);
-		policy_ok = charger_check_status(info, temperature_valid, soc_hold);
+		policy_ok = charger_check_status(info, temperature_valid,
+						 is_charger_on, &soc_hold);
 		mtk_check_ta_status(info);
 		kpoc_power_off_check(info);
 

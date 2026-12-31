@@ -322,6 +322,7 @@ struct mt6375_chg_data {
 	struct mutex pps_lock;
 	bool pps_hold;
 	bool soc_hold;
+	bool soc_full_online;
 	bool soc_pending;
 	ktime_t soc_since;
 	int apdo_max;
@@ -2091,7 +2092,7 @@ static int mt6375_chg_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 		val->intval = ret;
-		break;
+		return 0;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		mutex_lock(&ddata->pe_lock);
 		ret = mt6375_chg_field_get(ddata, F_CC, &val->intval);
@@ -3339,12 +3340,52 @@ static void rothko_update_soc_limit(struct mt6375_chg_data *ddata, int soc,
 	ddata->soc_hold = false;
 }
 
-bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
+/* Called with pps_lock held. The system must still have a usable input.
+ * Do not present the SOC stop as a hardware DONE or a live fast charge.
+ */
+static bool mt6375_full_path_ready(struct mt6375_chg_data *ddata)
+{
+	unsigned int top, ready, stat;
+
+	if (ddata->pps_hold || !ddata->soc_hold ||
+	    regmap_read(ddata->rmap, MT6375_REG_CHG_TOP1, &top) ||
+	    (top & (BIT(3) | BIT(1) | BIT(0))) != BIT(1) ||
+	    mt6375_chg_field_get(ddata, F_ST_PWR_RDY, &ready) || !ready ||
+	    mt6375_chg_field_get(ddata, F_IC_STAT, &stat))
+		return false;
+
+	return stat <= CHG_STAT_DONE;
+}
+
+bool mt6375_soc_full_online(struct power_supply *psy)
+{
+	struct mt6375_chg_data *ddata;
+	bool full;
+
+	if (IS_ERR_OR_NULL(psy) || psy->desc->get_property != mt6375_chg_get_property)
+		return false;
+	ddata = power_supply_get_drvdata(psy);
+	mutex_lock(&ddata->attach_lock);
+	full = !ddata->stopping &&
+	       atomic_read(&ddata->attach[ddata->active_idx]) != ATTACH_TYPE_NONE;
+	mutex_unlock(&ddata->attach_lock);
+	if (!full)
+		return false;
+
+	mutex_lock(&ddata->pps_lock);
+	full = ddata->soc_full_online && mt6375_full_path_ready(ddata);
+	mutex_unlock(&ddata->pps_lock);
+	return full;
+}
+
+bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online,
+			    bool policy_ok)
 {
 	struct mt6375_chg_data *ddata;
 	struct power_supply *bms;
 	union power_supply_propval val;
 	bool was_held, held, hw_done = false;
+	bool was_full, full;
 	int soc = -1, ret = 0, hw_status = -1;
 	unsigned int enabled;
 
@@ -3372,13 +3413,20 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 
 	mutex_lock(&ddata->pps_lock);
 	was_held = ddata->soc_hold;
+	was_full = ddata->soc_full_online;
 	if (online) {
 		if (hw_done) {
 			/* Never override a hardware end-of-charge decision. */
 			ddata->soc_pending = false;
 			ddata->soc_hold = true;
 		} else {
-			rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
+			/* A failed status read cannot prove hardware termination
+			 * has cleared. Never delay the stop at 100 percent.
+			 */
+			if (soc != 100 && hw_status <= POWER_SUPPLY_STATUS_UNKNOWN)
+				ddata->soc_pending = false;
+			else
+				rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
 		}
 	} else {
 		ddata->soc_pending = false;
@@ -3399,14 +3447,19 @@ bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
 				ret = -EIO;
 		}
 	}
+	full = held && !ret && policy_ok && soc == 100 &&
+	       hw_status > POWER_SUPPLY_STATUS_UNKNOWN &&
+	       hw_status != POWER_SUPPLY_STATUS_DISCHARGING &&
+	       mt6375_full_path_ready(ddata);
+	ddata->soc_full_online = full;
 	mutex_unlock(&ddata->pps_lock);
 
 	if (ret)
 		dev_err_ratelimited(ddata->dev, "SOC limit: cannot verify charge stop: %d\n", ret);
-	if (held != was_held) {
+	if (held != was_held || full != was_full) {
 		dev_info(ddata->dev,
-			 "SOC limit: hold=%d capacity=%d online=%d hw_done=%d hw_status=%d\n",
-			 held, soc, online, hw_done, hw_status);
+			 "SOC limit: hold=%d capacity=%d online=%d hw_done=%d hw_status=%d full_online=%d\n",
+			 held, soc, online, hw_done, hw_status, full);
 		power_supply_changed(ddata->psy);
 	}
 	return held;

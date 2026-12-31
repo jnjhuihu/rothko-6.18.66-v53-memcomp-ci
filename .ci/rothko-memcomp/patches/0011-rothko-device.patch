@@ -941,21 +941,50 @@ index 6017ef3597fdb8e44d829d2b8daad5b0b0e6ad0c..ce70a58a5b7430e389b82cd0599be940
  	if (ret)
  		dev_warn(dev, "failed to link /sys/nfc: %d\n", ret);
  	else
+diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
+index fca01e3e0d8de80ce59b21822303b0d159c98d57..66ebc90894f14c94de8641bacf3f2b5464bd86a6 100644
+--- a/drivers/power/supply/bq27xxx_battery.c
++++ b/drivers/power/supply/bq27xxx_battery.c
+@@ -1941,6 +1941,23 @@ static int rothko_bq28z610_calibrate_soc(struct bq27xxx_device_info *di, int raw
+ 	full_rsoc = rothko_fg_cal.full_rsoc;
+ 	soc = min(100, (raw_soc * 10000) / (int)full_rsoc);
+ 
++	/* Integer RSOC at a 95% calibration jumps from 98 to 100. Refine
++	 * the last steps using remaining/full charge in the same units.
++	 * The original RSOC threshold alone can still declare 100%.
++	 */
++	if (soc >= 97 && soc < 100) {
++		int rc = bq27xxx_read(di, BQ27XXX_REG_RC, false);
++		int fcc = bq27xxx_read(di, BQ27XXX_REG_FCC, false);
++
++		if (rc > 0 && fcc > 0 && rc <= fcc) {
++			int rsoc = DIV_ROUND_CLOSEST(rc * 10000, fcc);
++
++			if (abs(rsoc - raw_soc * 100) <= 100)
++				soc = clamp(DIV_ROUND_CLOSEST(rsoc * 100, (int)full_rsoc),
++					    soc, min(soc + 1, 99));
++		}
++	}
++
+ 	volt_mv = bq27xxx_read(di, BQ27XXX_REG_VOLT, false);
+ 	if (volt_mv > 0) {
+ 		if (volt_mv <= (int)rothko_fg_cal.critical_shutdown_vbat_mv)
 diff --git a/drivers/power/supply/mt6375-charger.c b/drivers/power/supply/mt6375-charger.c
-index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8c990db53 100644
+index ec31ee709f14caacfee922d1b00dcc1443a03e0c..358a1d070f336601fe3fb2930a881c7328a7f43c 100644
 --- a/drivers/power/supply/mt6375-charger.c
 +++ b/drivers/power/supply/mt6375-charger.c
-@@ -321,6 +321,9 @@ struct mt6375_chg_data {
+@@ -321,6 +321,10 @@ struct mt6375_chg_data {
  #ifdef CONFIG_ROTHKO_SC858X
  	struct mutex pps_lock;
  	bool pps_hold;
 +	bool soc_hold;
++	bool soc_full_online;
 +	bool soc_pending;
 +	ktime_t soc_since;
  	int apdo_max;
  	int fixed_watts;
  	int quick_charge_type;
-@@ -333,6 +336,7 @@ struct mt6375_chg_data {
+@@ -333,6 +337,7 @@ struct mt6375_chg_data {
  	struct power_supply *usb_psy;
  	struct power_supply *ac_psy;
  	struct power_supply_desc psy_desc;
@@ -963,7 +992,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  	struct regulator_dev *rdev;
  	struct regulator_desc rdesc;
  	struct iio_channel *iio_adcs;
-@@ -945,7 +949,8 @@ static inline int mt6375_chg_field_set(struct mt6375_chg_data *ddata,
+@@ -945,7 +950,8 @@ static inline int mt6375_chg_field_set(struct mt6375_chg_data *ddata,
  		int ret;
  
  		mutex_lock(&ddata->pps_lock);
@@ -973,7 +1002,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  			ret = -EBUSY;
  		else
  			ret = regmap_field_write(ddata->rmap_fields[fd], val);
-@@ -1127,6 +1132,51 @@ static enum power_supply_type mt6375_chg_get_psy_type(
+@@ -1127,6 +1133,51 @@ static enum power_supply_type mt6375_chg_get_psy_type(
  	return POWER_SUPPLY_TYPE_USB;
  }
  
@@ -1025,7 +1054,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  static int mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
  					  enum mt6375_attach_trigger trig,
  					  int attach)
-@@ -1268,6 +1318,9 @@ static int mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
+@@ -1268,6 +1319,9 @@ static int mt6375_chg_attach_pre_process(struct mt6375_chg_data *ddata,
  
  	ddata->active_idx = active_idx;
  
@@ -1035,7 +1064,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  	/* Report the physical connection before the BC1.2/CDP wait. */
  	online = atomic_read(&ddata->attach[active_idx]) != ATTACH_TYPE_NONE;
  	if (ddata->usb_psy && (was_online != online ||
-@@ -1568,7 +1621,10 @@ static bool mt6375_chg_keep_usb_data(struct mt6375_chg_data *ddata, int idx,
+@@ -1568,7 +1622,10 @@ static bool mt6375_chg_keep_usb_data(struct mt6375_chg_data *ddata, int idx,
  {
  	bool cdp;
  
@@ -1047,7 +1076,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  		return false;
  
  	cdp = port == PORT_STAT_CDP ||
-@@ -1911,6 +1967,7 @@ out:
+@@ -1911,6 +1968,7 @@ out:
  		power_supply_changed(ddata->psy);
  #endif
  	if (rpt_psy && ddata->usb_psy) {
@@ -1055,7 +1084,16 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  		power_supply_changed(ddata->usb_psy);
  		if (ddata->ac_psy)
  			power_supply_changed(ddata->ac_psy);
-@@ -3253,6 +3310,108 @@ static const struct charger_ops mt6375_chg_ops = {
+@@ -2034,7 +2092,7 @@ static int mt6375_chg_get_property(struct power_supply *psy,
+ 		if (ret < 0)
+ 			return ret;
+ 		val->intval = ret;
+-		break;
++		return 0;
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+ 		mutex_lock(&ddata->pe_lock);
+ 		ret = mt6375_chg_field_get(ddata, F_CC, &val->intval);
+@@ -3253,6 +3311,160 @@ static const struct charger_ops mt6375_chg_ops = {
  };
  
  #ifdef CONFIG_ROTHKO_SC858X
@@ -1088,12 +1126,52 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
 +	ddata->soc_hold = false;
 +}
 +
-+bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
++/* Called with pps_lock held. The system must still have a usable input.
++ * Do not present the SOC stop as a hardware DONE or a live fast charge.
++ */
++static bool mt6375_full_path_ready(struct mt6375_chg_data *ddata)
++{
++	unsigned int top, ready, stat;
++
++	if (ddata->pps_hold || !ddata->soc_hold ||
++	    regmap_read(ddata->rmap, MT6375_REG_CHG_TOP1, &top) ||
++	    (top & (BIT(3) | BIT(1) | BIT(0))) != BIT(1) ||
++	    mt6375_chg_field_get(ddata, F_ST_PWR_RDY, &ready) || !ready ||
++	    mt6375_chg_field_get(ddata, F_IC_STAT, &stat))
++		return false;
++
++	return stat <= CHG_STAT_DONE;
++}
++
++bool mt6375_soc_full_online(struct power_supply *psy)
++{
++	struct mt6375_chg_data *ddata;
++	bool full;
++
++	if (IS_ERR_OR_NULL(psy) || psy->desc->get_property != mt6375_chg_get_property)
++		return false;
++	ddata = power_supply_get_drvdata(psy);
++	mutex_lock(&ddata->attach_lock);
++	full = !ddata->stopping &&
++	       atomic_read(&ddata->attach[ddata->active_idx]) != ATTACH_TYPE_NONE;
++	mutex_unlock(&ddata->attach_lock);
++	if (!full)
++		return false;
++
++	mutex_lock(&ddata->pps_lock);
++	full = ddata->soc_full_online && mt6375_full_path_ready(ddata);
++	mutex_unlock(&ddata->pps_lock);
++	return full;
++}
++
++bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online,
++			    bool policy_ok)
 +{
 +	struct mt6375_chg_data *ddata;
 +	struct power_supply *bms;
 +	union power_supply_propval val;
 +	bool was_held, held, hw_done = false;
++	bool was_full, full;
 +	int soc = -1, ret = 0, hw_status = -1;
 +	unsigned int enabled;
 +
@@ -1121,13 +1199,20 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
 +
 +	mutex_lock(&ddata->pps_lock);
 +	was_held = ddata->soc_hold;
++	was_full = ddata->soc_full_online;
 +	if (online) {
 +		if (hw_done) {
 +			/* Never override a hardware end-of-charge decision. */
 +			ddata->soc_pending = false;
 +			ddata->soc_hold = true;
 +		} else {
-+			rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
++			/* A failed status read cannot prove hardware termination
++			 * has cleared. Never delay the stop at 100 percent.
++			 */
++			if (soc != 100 && hw_status <= POWER_SUPPLY_STATUS_UNKNOWN)
++				ddata->soc_pending = false;
++			else
++				rothko_update_soc_limit(ddata, soc, ktime_get_boottime());
 +		}
 +	} else {
 +		ddata->soc_pending = false;
@@ -1148,14 +1233,19 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
 +				ret = -EIO;
 +		}
 +	}
++	full = held && !ret && policy_ok && soc == 100 &&
++	       hw_status > POWER_SUPPLY_STATUS_UNKNOWN &&
++	       hw_status != POWER_SUPPLY_STATUS_DISCHARGING &&
++	       mt6375_full_path_ready(ddata);
++	ddata->soc_full_online = full;
 +	mutex_unlock(&ddata->pps_lock);
 +
 +	if (ret)
 +		dev_err_ratelimited(ddata->dev, "SOC limit: cannot verify charge stop: %d\n", ret);
-+	if (held != was_held) {
++	if (held != was_held || full != was_full) {
 +		dev_info(ddata->dev,
-+			 "SOC limit: hold=%d capacity=%d online=%d hw_done=%d hw_status=%d\n",
-+			 held, soc, online, hw_done, hw_status);
++			 "SOC limit: hold=%d capacity=%d online=%d hw_done=%d hw_status=%d full_online=%d\n",
++			 held, soc, online, hw_done, hw_status, full);
 +		power_supply_changed(ddata->psy);
 +	}
 +	return held;
@@ -1164,7 +1254,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck)
  {
  	const unsigned int mask = BIT(0) | BIT(1);
-@@ -3277,6 +3436,10 @@ int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck)
+@@ -3277,6 +3489,10 @@ int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck)
  	} else {
  		ret = regmap_update_bits(ddata->rmap, MT6375_REG_CHG_TOP1, mask,
  					 restore_buck ? BIT(1) : 0);
@@ -1175,7 +1265,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  		if (!ret)
  			ddata->pps_hold = false;
  	}
-@@ -3930,14 +4093,6 @@ static int mt6375_chg_get_iio_adc(struct mt6375_chg_data *ddata)
+@@ -3930,14 +4146,6 @@ static int mt6375_chg_get_iio_adc(struct mt6375_chg_data *ddata)
  	return 0;
  }
  
@@ -1190,7 +1280,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  static int rothko_ac_get_property(struct power_supply *psy,
  				  enum power_supply_property property,
  				  union power_supply_propval *val)
-@@ -3968,6 +4123,7 @@ static const struct power_supply_desc rothko_ac_desc = {
+@@ -3968,6 +4176,7 @@ static const struct power_supply_desc rothko_ac_desc = {
  };
  
  static const enum power_supply_property rothko_usb_properties[] = {
@@ -1198,7 +1288,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  	POWER_SUPPLY_PROP_ONLINE,
  	POWER_SUPPLY_PROP_PRESENT,
  	POWER_SUPPLY_PROP_CURRENT_MAX,
-@@ -3993,6 +4149,9 @@ static int rothko_usb_get_property(struct power_supply *psy,
+@@ -3993,6 +4202,9 @@ static int rothko_usb_get_property(struct power_supply *psy,
  	case POWER_SUPPLY_PROP_PRESENT:
  		val->intval = attach != ATTACH_TYPE_NONE;
  		return 0;
@@ -1208,7 +1298,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		/* Only report the known USB data-port limits, not a PD estimate. */
-@@ -4030,6 +4189,11 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
+@@ -4030,6 +4242,11 @@ static ssize_t real_type_show(struct device *dev, struct device_attribute *attr,
  
  	if (attach == ATTACH_TYPE_NONE)
  		return sysfs_emit(buf, "Unknown\n");
@@ -1220,7 +1310,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  	if (attach >= ATTACH_TYPE_PD && attach < ATTACH_TYPE_MAX)
  		return sysfs_emit(buf, "USB_PD\n");
  	if (type < 0 || type >= ARRAY_SIZE(types))
-@@ -4740,6 +4904,7 @@ static const struct power_supply_desc rothko_usb_desc = {
+@@ -4740,6 +4957,7 @@ static const struct power_supply_desc rothko_usb_desc = {
  	.name = "usb",
  	.type = POWER_SUPPLY_TYPE_USB,
  	.properties = rothko_usb_properties,
@@ -1228,7 +1318,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  	.num_properties = ARRAY_SIZE(rothko_usb_properties),
  	.get_property = rothko_usb_get_property,
  	.external_power_changed = power_supply_changed,
-@@ -4773,7 +4938,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+@@ -4773,7 +4991,8 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
  		};
  		struct power_supply *usb;
  
@@ -1238,7 +1328,7 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  		if (IS_ERR(usb)) {
  			dev_warn(ddata->dev, "Failed to register USB power supply: %pe\n", usb);
  		} else {
-@@ -4786,6 +4952,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
+@@ -4786,6 +5005,7 @@ static int mt6375_chg_init_psy(struct mt6375_chg_data *ddata)
  			mutex_lock(&ddata->attach_lock);
  			ddata->ac_psy = IS_ERR(ac) ? NULL : ac;
  			ddata->usb_psy = usb;
@@ -1247,10 +1337,42 @@ index ec31ee709f14caacfee922d1b00dcc1443a03e0c..e344a4c8e1c3ec514967ea36a4bf23c8
  			if (ddata->ac_psy)
  				power_supply_changed(ddata->ac_psy);
 diff --git a/drivers/power/supply/mtk_battery.c b/drivers/power/supply/mtk_battery.c
-index 296897689eb685c11518c40165b6bd22d6459722..1c43d98e22c49b92642d3bb85075e92daef4515c 100644
+index 296897689eb685c11518c40165b6bd22d6459722..df209296c4e3c981ef52fa83c6c8649f7b6e1fc3 100644
 --- a/drivers/power/supply/mtk_battery.c
 +++ b/drivers/power/supply/mtk_battery.c
-@@ -1282,7 +1282,10 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
+@@ -919,6 +919,7 @@ static int battery_psy_get_property(struct power_supply *psy,
+ 	union power_supply_propval *val)
+ {
+ 	int ret = 0;
++	union power_supply_propval capacity;
+ 	int curr_now = 0, curr_avg = 0, voltage_now = 0;
+ 	struct mtk_battery *gm;
+ 	struct battery_data *bs_data;
+@@ -945,6 +946,15 @@ static int battery_psy_get_property(struct power_supply *psy,
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		val->intval = bs_data->bat_status;
++		/* Android battery status only. The primary charger and fuel
++		 * gauge EOC notifier continue to use the actual hardware state.
++		 */
++		if (val->intval == POWER_SUPPLY_STATUS_NOT_CHARGING &&
++		    battery_uses_bms(gm) && gm->fixed_uisoc == 0xffff &&
++		    mt6375_soc_full_online(bs_data->chg_psy) &&
++		    !battery_bms_get_property(POWER_SUPPLY_PROP_CAPACITY, &capacity) &&
++		    capacity.intval == 100)
++			val->intval = POWER_SUPPLY_STATUS_FULL;
+ 		break;
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		val->intval = bs_data->bat_health;
+@@ -1243,7 +1253,6 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
+ 	int cur_chr_type = 0, old_vbat0 = 0;
+ 
+ 	struct power_supply *chg_psy = NULL;
+-	struct power_supply *dv2_chg_psy = NULL;
+ 	int ret;
+ 
+ 	gm = psy->drv_data;
+@@ -1282,20 +1291,17 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
  		if (!online.intval) {
  			bs_data->bat_status = POWER_SUPPLY_STATUS_DISCHARGING;
  		} else {
@@ -1262,7 +1384,24 @@ index 296897689eb685c11518c40165b6bd22d6459722..1c43d98e22c49b92642d3bb85075e92d
  				bs_data->bat_status =
  					POWER_SUPPLY_STATUS_NOT_CHARGING;
  
-@@ -1305,15 +1308,17 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
+-				dv2_chg_psy = power_supply_get_by_name("mtk-mst-div-chg");
+-				if (!IS_ERR_OR_NULL(dv2_chg_psy)) {
+-					ret = power_supply_get_property(dv2_chg_psy,
+-						POWER_SUPPLY_PROP_ONLINE, &online);
+-					if (online.intval) {
+-						bs_data->bat_status =
+-							POWER_SUPPLY_STATUS_CHARGING;
+-						status.intval =
+-							POWER_SUPPLY_STATUS_CHARGING;
+-					}
++				/* A stopped divider does not unplug the primary input. */
++				if (mtk_battery_pump_online("mtk-mst-div-chg")) {
++					bs_data->bat_status = POWER_SUPPLY_STATUS_CHARGING;
++					status.intval = POWER_SUPPLY_STATUS_CHARGING;
+ 				}
+ 			} else {
+ 				bs_data->bat_status =
+@@ -1305,15 +1311,17 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
  			fg_sw_bat_cycle_accu(gm);
  		}
  
@@ -1289,41 +1428,51 @@ index 296897689eb685c11518c40165b6bd22d6459722..1c43d98e22c49b92642d3bb85075e92d
  		battery_update(gm);
  
 diff --git a/drivers/power/supply/mtk_charger.c b/drivers/power/supply/mtk_charger.c
-index 64920434763b64bb3788b5a7ffeb8610c6bdb30e..4b762d6afaa3bc07cfd2ca25a8d4ac90f2c29e9c 100644
+index 64920434763b64bb3788b5a7ffeb8610c6bdb30e..a10e8b3484843822e0cc65e8c9fd0d3929d4dbdd 100644
 --- a/drivers/power/supply/mtk_charger.c
 +++ b/drivers/power/supply/mtk_charger.c
-@@ -2436,16 +2436,17 @@ static void mtk_chg_get_tchg(struct mtk_charger *info)
+@@ -2436,16 +2436,21 @@ static void mtk_chg_get_tchg(struct mtk_charger *info)
  	}
  }
  
 -static void charger_check_status(struct mtk_charger *info, bool temperature_valid)
 +static bool charger_check_status(struct mtk_charger *info, bool temperature_valid,
-+				 bool soc_hold)
++				 bool is_charger_on, bool *soc_hold)
  {
  	bool charging = true;
 -	bool chg_dev_chgen = true;
 +	bool chg_dev_chgen = true, policy_ok;
++	/* A failed power-path retry is not a cable detach. */
++	bool attached = is_charger_on || info->chr_type != POWER_SUPPLY_TYPE_UNKNOWN;
  	int temperature;
  	struct battery_thermal_protection_data *thermal;
  	int uisoc = 0;
  
- 	if (get_charger_type(info) == POWER_SUPPLY_TYPE_UNKNOWN)
+-	if (get_charger_type(info) == POWER_SUPPLY_TYPE_UNKNOWN)
 -		return;
++	if (get_charger_type(info) == POWER_SUPPLY_TYPE_UNKNOWN) {
++		*soc_hold = mt6375_sync_soc_limit(info->chg1_dev, attached, false);
 +		return false;
++	}
  
  	temperature = info->battery_temp;
  	thermal = &info->thermal;
-@@ -2529,6 +2530,9 @@ static void charger_check_status(struct mtk_charger *info, bool temperature_vali
+@@ -2529,6 +2534,14 @@ static void charger_check_status(struct mtk_charger *info, bool temperature_vali
  	if (info->sc.disable_charger == true)
  		charging = false;
  stop_charging:
 +	policy_ok = charging;
-+	if (soc_hold)
++	*soc_hold = mt6375_sync_soc_limit(info->chg1_dev, attached,
++			policy_ok && is_charger_on && !is_disable_charger(info) &&
++			!info->water_detected && READ_ONCE(info->cmd_pp) != 0 &&
++			READ_ONCE(info->enable_pp[CHG1_SETTING]) &&
++			!READ_ONCE(info->force_disable_pp[CHG1_SETTING]));
++	if (*soc_hold)
 +		charging = false;
  	mtk_battery_notify_check(info);
  
  	if (charging && uisoc < 80 && info->batpro_done == true) {
-@@ -2553,6 +2557,7 @@ stop_charging:
+@@ -2553,6 +2566,7 @@ stop_charging:
  		_mtk_enable_charging(info, charging);
  
  	info->can_charging = charging;
@@ -1331,7 +1480,7 @@ index 64920434763b64bb3788b5a7ffeb8610c6bdb30e..4b762d6afaa3bc07cfd2ca25a8d4ac90
  }
  
  static bool charger_init_algo(struct mtk_charger *info)
-@@ -3009,7 +3014,7 @@ static int charger_routine_thread(void *arg)
+@@ -3009,7 +3023,7 @@ static int charger_routine_thread(void *arg)
  	unsigned long flags;
  	unsigned int init_times = 3;
  	static bool is_module_init_done;
@@ -1340,15 +1489,13 @@ index 64920434763b64bb3788b5a7ffeb8610c6bdb30e..4b762d6afaa3bc07cfd2ca25a8d4ac90
  	int ret;
  	int vbat_min = 0;
  	int vbat_max = 0;
-@@ -3081,18 +3086,27 @@ static int charger_routine_thread(void *arg)
+@@ -3081,18 +3095,25 @@ static int charger_routine_thread(void *arg)
  
  		check_battery_exist(info);
  		check_dynamic_mivr(info);
 -		charger_check_status(info, temperature_valid);
-+		/* A failed power-path retry is not a cable detach. */
-+		soc_hold = mt6375_sync_soc_limit(info->chg1_dev,
-+				is_charger_on || info->chr_type != POWER_SUPPLY_TYPE_UNKNOWN);
-+		policy_ok = charger_check_status(info, temperature_valid, soc_hold);
++		policy_ok = charger_check_status(info, temperature_valid,
++						 is_charger_on, &soc_hold);
  		mtk_check_ta_status(info);
  		kpoc_power_off_check(info);
  
@@ -1375,14 +1522,19 @@ index 64920434763b64bb3788b5a7ffeb8610c6bdb30e..4b762d6afaa3bc07cfd2ca25a8d4ac90
  		}
  		if (info->charger_thread_polling || rothko_pd_cp_active(info) || rothko_pd_cp_verifying(info))
 diff --git a/drivers/power/supply/rothko_pd_cp.h b/drivers/power/supply/rothko_pd_cp.h
-index 4377c38c68916f33f48a674be67b53b09fa185b7..4878815c14720059bf47fc0dbca7f3fbe1d2c2fd 100644
+index 4377c38c68916f33f48a674be67b53b09fa185b7..78af6dbf81e8ff6e1bd9c5349fd48d601be7f4f6 100644
 --- a/drivers/power/supply/rothko_pd_cp.h
 +++ b/drivers/power/supply/rothko_pd_cp.h
-@@ -8,12 +8,14 @@ struct charger_device;
+@@ -6,14 +6,19 @@
+ 
+ struct charger_device;
  struct mtk_charger;
++struct power_supply;
  
  #ifdef CONFIG_ROTHKO_SC858X
-+bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online);
++bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online,
++			    bool policy_ok);
++bool mt6375_soc_full_online(struct power_supply *psy);
  int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck);
  void mt6375_report_pd_tier(struct mtk_charger *info, int watts, int type,
  			    int fixed_watts);
@@ -1393,11 +1545,16 @@ index 4377c38c68916f33f48a674be67b53b09fa185b7..4878815c14720059bf47fc0dbca7f3fb
  bool rothko_pd_cp_poll(struct mtk_charger *info, bool allow);
  bool rothko_pd_cp_active(struct mtk_charger *info);
  bool rothko_pd_cp_attached(struct mtk_charger *info);
-@@ -26,7 +28,12 @@ int rothko_get_thermal_fcc_override_ua(void);
+@@ -26,7 +31,17 @@ int rothko_get_thermal_fcc_override_ua(void);
  int rothko_set_thermal_fcc_override_ua(int ua);
  int rothko_pd_cp_stock_buck_limit_ua(struct mtk_charger *info);
  #else
-+static inline bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
++static inline bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online,
++					  bool policy_ok)
++{
++	return false;
++}
++static inline bool mt6375_soc_full_online(struct power_supply *psy)
 +{
 +	return false;
 +}

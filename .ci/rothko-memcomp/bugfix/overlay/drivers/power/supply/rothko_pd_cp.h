@@ -6,9 +6,12 @@
 
 struct charger_device;
 struct mtk_charger;
+struct power_supply;
 
 #ifdef CONFIG_ROTHKO_SC858X
-bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online);
+bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online,
+			    bool policy_ok);
+bool mt6375_soc_full_online(struct power_supply *psy);
 int mt6375_pps_hold(struct charger_device *chgdev, bool hold, bool restore_buck);
 void mt6375_report_pd_tier(struct mtk_charger *info, int watts, int type,
 			    int fixed_watts);
@@ -28,7 +31,12 @@ int rothko_get_thermal_fcc_override_ua(void);
 int rothko_set_thermal_fcc_override_ua(int ua);
 int rothko_pd_cp_stock_buck_limit_ua(struct mtk_charger *info);
 #else
-static inline bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online)
+static inline bool mt6375_sync_soc_limit(struct charger_device *chgdev, bool online,
+					  bool policy_ok)
+{
+	return false;
+}
+static inline bool mt6375_soc_full_online(struct power_supply *psy)
 {
 	return false;
 }

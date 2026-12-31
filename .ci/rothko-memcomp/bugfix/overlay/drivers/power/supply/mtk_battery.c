@@ -919,6 +919,7 @@ static int battery_psy_get_property(struct power_supply *psy,
 	union power_supply_propval *val)
 {
 	int ret = 0;
+	union power_supply_propval capacity;
 	int curr_now = 0, curr_avg = 0, voltage_now = 0;
 	struct mtk_battery *gm;
 	struct battery_data *bs_data;
@@ -945,6 +946,15 @@ static int battery_psy_get_property(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = bs_data->bat_status;
+		/* Android battery status only. The primary charger and fuel
+		 * gauge EOC notifier continue to use the actual hardware state.
+		 */
+		if (val->intval == POWER_SUPPLY_STATUS_NOT_CHARGING &&
+		    battery_uses_bms(gm) && gm->fixed_uisoc == 0xffff &&
+		    mt6375_soc_full_online(bs_data->chg_psy) &&
+		    !battery_bms_get_property(POWER_SUPPLY_PROP_CAPACITY, &capacity) &&
+		    capacity.intval == 100)
+			val->intval = POWER_SUPPLY_STATUS_FULL;
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = bs_data->bat_health;
@@ -1243,7 +1253,6 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
 	int cur_chr_type = 0, old_vbat0 = 0;
 
 	struct power_supply *chg_psy = NULL;
-	struct power_supply *dv2_chg_psy = NULL;
 	int ret;
 
 	gm = psy->drv_data;
@@ -1289,16 +1298,10 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
 				bs_data->bat_status =
 					POWER_SUPPLY_STATUS_NOT_CHARGING;
 
-				dv2_chg_psy = power_supply_get_by_name("mtk-mst-div-chg");
-				if (!IS_ERR_OR_NULL(dv2_chg_psy)) {
-					ret = power_supply_get_property(dv2_chg_psy,
-						POWER_SUPPLY_PROP_ONLINE, &online);
-					if (online.intval) {
-						bs_data->bat_status =
-							POWER_SUPPLY_STATUS_CHARGING;
-						status.intval =
-							POWER_SUPPLY_STATUS_CHARGING;
-					}
+				/* A stopped divider does not unplug the primary input. */
+				if (mtk_battery_pump_online("mtk-mst-div-chg")) {
+					bs_data->bat_status = POWER_SUPPLY_STATUS_CHARGING;
+					status.intval = POWER_SUPPLY_STATUS_CHARGING;
 				}
 			} else {
 				bs_data->bat_status =
