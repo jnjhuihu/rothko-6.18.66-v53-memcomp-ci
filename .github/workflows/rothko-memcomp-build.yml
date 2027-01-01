@@ -159,7 +159,7 @@ jobs:
           # lumbroso's large-packages removal uninstalls some packages; reinstall what we need.
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            git-core curl ca-certificates python3 cpio rsync \
+            git-core curl ca-certificates python3 cpio rsync clang \
             zip unzip bzip2 lz4 xz-utils patch bc flex bison libssl-dev libelf-dev \
             file
           # A recent repo launcher (Debian's package is often too old for 2026 manifests).
@@ -285,7 +285,7 @@ jobs:
           python3 "$DELIVERY/test-ft3683.py" "$K"
           python3 "$DELIVERY/test-panel.py" "$K"
           python3 "$DELIVERY/test-lz4kds.py" "$K"
-          python3 "$DELIVERY/test-charging.py" "$K"
+          CC=clang python3 "$DELIVERY/test-charging.py" "$K"
           python3 "$DELIVERY/test-piano.py" "$K"
           python3 "$DELIVERY/test-iorap.py" "$K"
           df -h /

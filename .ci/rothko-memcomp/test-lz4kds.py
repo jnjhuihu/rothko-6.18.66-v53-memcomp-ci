@@ -113,11 +113,13 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory() as d:
  d=Path(d)
+ # Keep kernel stddef.h, limits.h and string.h out of the host header search.
+ (d/'lz4kd.h').write_bytes((hdr/'lz4kd.h').read_bytes())
  (d/'abi.h').write_text(inc)
  (d/'check.c').write_text(main)
  parts=[src/('lz4kd_'+k+'.c') for k in ('encode','decode','encode_delta','decode_delta')]
  exe=d/('check.exe' if os.name=='nt' else 'check')
- sp.run([os.environ.get('CC','cc'),'-std=gnu11','-O2','-UNDEBUG','-include',str(d/'abi.h'),'-I',str(hdr),*[str(f) for f in parts],str(d/'check.c'),'-o',str(exe)],check=True)
+ sp.run([os.environ.get('CC','cc'),'-std=gnu11','-O2','-UNDEBUG','-include',str(d/'abi.h'),'-iquote',str(d),*[str(f) for f in parts],str(d/'check.c'),'-o',str(exe)],check=True)
  sp.run([str(exe)],check=True)
 
 
