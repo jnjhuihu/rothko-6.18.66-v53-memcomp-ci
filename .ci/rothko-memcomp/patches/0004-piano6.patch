@@ -43,10 +43,10 @@ index 6d551e8642d6d3b8c212bb9bead9439d7fffe54a..5fead0051f01da2d0e54b4aec8f1fe77
  obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
  					   rothko_simtray.o \
 diff --git a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa3e4ea01e 100644
+index 8624d85a672ab2e38b365258c95ceca05718a9b2..f5b05c2a43f32dbf36b4d7da1b442b43261dfd12 100644
 --- a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
 +++ b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-@@ -1,160 +1,1797 @@
+@@ -1,160 +1,1959 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * Xiaomi Launch Boost (/dev/iorap_dev) compatibility driver for Linux 6.18.
@@ -86,7 +86,6 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 -#include <linux/errno.h>
 +#include <linux/cred.h>
 +#include <linux/dcache.h>
-+#include <linux/delay.h>
 +#include <linux/file.h>
  #include <linux/fs.h>
 -#include <linux/ioctl.h>
@@ -181,10 +180,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	unsigned int app_nums;
 +	struct lb_owner owner[MAX_APPS_LIST];
 +};
- 
--#define LB_IOC_MAGIC		'L'
--#define LB_DRIVER_VERSION_V3	0x00030000U
--#define LB_PREREAD_HDR_SIZE	264U
++
 +typedef struct lb_app_preread_file_info {
 +	struct timespec64 i_mtime;
 +	unsigned long i_ino;
@@ -193,19 +189,14 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	unsigned int bitmap_longs;
 +	unsigned long bitmaps[];
 +}app_preread_file_info;
- 
--struct lb_preread_hdr {
--	u8 raw[LB_PREREAD_HDR_SIZE];
++
 +struct lb_app_preread_info {
 +	struct lb_owner owner;
 +	unsigned int files;
 +	unsigned long file_info_buf_size;
 +	/* followed by variable-sized app_preread_file_info entries */
- };
- 
--#define LB_GET_PREREAD_SIZE	_IOWR(LB_IOC_MAGIC, 0x07, struct lb_preread_hdr)
--#define LB_GET_PREREAD_INFO	_IOWR(LB_IOC_MAGIC, 0x08, struct lb_preread_hdr)
--#define LB_GET_VERSION		_IOR(LB_IOC_MAGIC, 0x14, u32)
++};
++
 +struct lb_app_preread_info_size {
 +	struct lb_owner owner;
 +	unsigned long info_size;
@@ -261,15 +252,17 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	__le32 reserved1;
 +	__le64 bitmap[];
 +};
- 
--static atomic_t iorap_open_count = ATOMIC_INIT(0);
++
 +struct iorap2_v3_range {
 +	__le16 file_index;
 +	__le16 reserved;
 +	__le32 first_page;
 +	__le32 end_page_exclusive;
 +};
-+
+ 
+-#define LB_IOC_MAGIC		'L'
+-#define LB_DRIVER_VERSION_V3	0x00030000U
+-#define LB_PREREAD_HDR_SIZE	264U
 +#define IORAP2_SESSIONS		2
 +#define IORAP2_RECORDS		12
 +#define IORAP2_FILES		48
@@ -277,9 +270,12 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +#define IORAP2_FILE_PAGES	524288U
 +#define IORAP2_RECORD_BYTES	SZ_1M
 +#define MI_LB_COLLECT_TIME	msecs_to_jiffies(2000)
++#define MI_LB_UID_TIME		msecs_to_jiffies(512)
 +#define MI_LB_HOT_SWEEP		(10 * HZ)
 +#define IORAP2_SIZE_BYTES	offsetof(struct iorap2_v3_query, file_count)
-+
+ 
+-struct lb_preread_hdr {
+-	u8 raw[LB_PREREAD_HDR_SIZE];
 +static_assert(PAGE_SHIFT == IORAP2_V3_PAGE_SHIFT);
 +static_assert(sizeof(struct iorap2_v3_collect) == 0x108);
 +static_assert(IORAP2_SIZE_BYTES == 0x118);
@@ -296,9 +292,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +struct iorap2_key {
 +	kuid_t uid;
 +	char package[IORAP2_V3_NAME_BYTES];
-+};
+ };
  
--static int iorap_open(struct inode *inode, struct file *filp)
+-#define LB_GET_PREREAD_SIZE	_IOWR(LB_IOC_MAGIC, 0x07, struct lb_preread_hdr)
+-#define LB_GET_PREREAD_INFO	_IOWR(LB_IOC_MAGIC, 0x08, struct lb_preread_hdr)
+-#define LB_GET_VERSION		_IOR(LB_IOC_MAGIC, 0x14, u32)
 +struct iorap2_source {
 +	struct file *file;
 +	char path[IORAP2_V3_NAME_BYTES];
@@ -310,14 +308,27 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	u32 legacy_offset;
 +	int wire_index;
 +};
-+
+ 
+-static atomic_t iorap_open_count = ATOMIC_INIT(0);
 +struct iorap2_event {
 +	u32 first;
 +	u32 end;
 +	u16 file;
 +};
+ 
+-static int iorap_open(struct inode *inode, struct file *filp)
++enum mi_lb_identity {
++	MI_LB_READY,
++	MI_LB_WAIT,
++	MI_LB_GONE,
++	MI_LB_WRONG,
++	MI_LB_TIMEOUT,
++};
 +
 +struct iorap2_capture {
++	/* Serialized with filemap callbacks by iorap2_capture_lock. */
++	enum mi_lb_identity identity;
++	unsigned long verify_until;
 +	struct iorap2_key key;
 +	struct pid *pid;
 +	/* The validated leader occupies the first of MiCode's five slots. */
@@ -351,6 +362,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +
 +static void mi_lb_do_compile(struct work_struct *work);
 +static DECLARE_DELAYED_WORK(compiler_work, mi_lb_do_compile);
++static void mi_lb_verify_work(struct work_struct *work);
++static DECLARE_DELAYED_WORK(uid_work, mi_lb_verify_work);
 +#ifndef MODULE
 +static void mi_lb_sweep_hot(struct work_struct *work);
 +static DECLARE_DELAYED_WORK(hot_sweep_work, mi_lb_sweep_hot);
@@ -370,6 +383,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +static u64 auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch;
 +static u64 uid_mismatch_leader, uid_mismatch_thread;
 +static u64 uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed;
++static u64 uid_cancelled, uid_timeout, uid_first_io, uid_checks;
 +static u64 iorap2_published;
 +static u64 iorap2_served;
 +static struct proc_dir_entry *iorap2_proc;
@@ -452,6 +466,58 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	capture->threads[capture->nr_threads++] = get_pid(pid);
 +}
 +
++/*
++ * A root-owned leader can be in the middle of zygote specialization.
++ * Resolve the original PID object, never a later task with the same
++ * number. A terminal result is sticky until the slot is detached.
++ * The first matching filemap event may confirm the leader immediately,
++ * so a slow worker cannot cost us the first eligible page.
++ * Caller holds iorap2_capture_lock. No allocation or sleeping here.
++ */
++static enum mi_lb_identity mi_lb_resolve_locked(struct iorap2_capture *c, bool io)
++{
++	struct task_struct *task;
++	kuid_t uid;
++
++	if (c->identity != MI_LB_WAIT)
++		return c->identity;
++	if (time_after_eq(jiffies, c->verify_until)) {
++		c->identity = MI_LB_TIMEOUT;
++		return c->identity;
++	}
++	rcu_read_lock();
++	task = pid_task(c->pid, PIDTYPE_PID);
++	if (!task || !pid_alive(task) || task != task->group_leader ||
++	    task_pid(task) != c->pid || task_tgid(task) != c->pid) {
++		c->identity = MI_LB_GONE;
++	} else {
++		uid = task_uid(task);
++		if (uid_eq(uid, c->key.uid)) {
++			c->identity = MI_LB_READY;
++			uid_recovered++;
++			if (io)
++				uid_first_io++;
++		} else if (!uid_eq(uid, GLOBAL_ROOT_UID)) {
++			c->identity = MI_LB_WRONG;
++		}
++	}
++	rcu_read_unlock();
++	return c->identity;
++}
++
++static bool mi_lb_accept_locked(struct iorap2_capture *c, struct task_struct *task)
++{
++	if (c->pid != task_tgid(task) || !is_app_collec_pids(c, task_pid(task)) ||
++	    !time_before(jiffies, c->expires))
++		return false;
++	if (c->identity != MI_LB_READY &&
++	    mi_lb_resolve_locked(c, true) != MI_LB_READY)
++		return false;
++	return uid_eq(c->key.uid, task_uid(task)) &&
++	       (task == task->group_leader ||
++		uid_eq(c->key.uid, task_uid(task->group_leader)));
++}
++
 +static void mi_lb_pagecache_collect(struct file *file, u32 first, u32 end)
 +{
 +	struct iorap2_capture *capture = NULL;
@@ -472,10 +538,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	spin_lock_irqsave(&iorap2_capture_lock, flags);
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
 +		capture = iorap2_active[i];
-+		if (capture && capture->pid == task_tgid(current) &&
-+		    uid_eq(capture->key.uid, current_uid()) &&
-+		    is_app_collec_pids(capture, task_pid(current)) &&
-+		    time_before(jiffies, capture->expires))
++		if (capture && mi_lb_accept_locked(capture, current) &&
++		    uid_eq(capture->key.uid, current_uid()))
 +			break;
 +	}
 +	if (i == ARRAY_SIZE(iorap2_active))
@@ -580,6 +644,23 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +
 +	if (!capture)
 +		return;
++	/* Detached, so no hook can now change the final state. */
++	switch (capture->identity) {
++	case MI_LB_WAIT:
++		uid_cancelled++;
++		break;
++	case MI_LB_GONE:
++		uid_retry_gone++;
++		break;
++	case MI_LB_WRONG:
++	case MI_LB_TIMEOUT:
++		uid_retry_failed++;
++		if (capture->identity == MI_LB_TIMEOUT)
++			uid_timeout++;
++		break;
++	default:
++		break;
++	}
 +	for (i = 0; i < capture->nr_files; i++)
 +		fput(capture->files[i].file);
 +	for (i = 0; i < capture->nr_threads; i++)
@@ -638,11 +719,13 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	if (vma->vm_file && !(types & MPS_PAGE_TYPE_FILE))
 +		return true;
 +	return false;
-+}
-+
+ }
+ 
+-static ssize_t iorap_read(struct file *filp, char __user *buf,
+-			  size_t count, loff_t *ppos)
 +static inline bool mps_page_is_hot(struct page *page, pte_t ptent,
 +				   struct pte_record *mps_rec)
-+{
+ {
 +	struct folio *folio = page_folio(page);
 +
 +	if (folio_test_active(folio)) {
@@ -662,13 +745,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		}
 +	}
 +	return false;
- }
- 
--static ssize_t iorap_read(struct file *filp, char __user *buf,
--			  size_t count, loff_t *ppos)
++}
++
 +static int mps_rec_set_hot(struct pte_record *r, struct vm_area_struct *vma,
 +			   unsigned long addr)
- {
++{
 +	struct mi_hot_run *run = r->nr_runs ? &r->runs[r->nr_runs - 1] : NULL;
 +	struct inode *inode = vma->vm_file ? file_inode(vma->vm_file) : NULL;
 +
@@ -995,7 +1076,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	}
 +	return NULL;
 +}
-+
+ 
+-	case LB_GET_PREREAD_SIZE:
+-	case LB_GET_PREREAD_INFO: {
+-		struct lb_preread_hdr hdr;
 +static void iorap2_free_record(struct iorap2_record *record)
 +{
 +	kvfree(record->wire);
@@ -1003,18 +1087,15 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	memset(record, 0, sizeof(*record));
 +}
  
--	case LB_GET_PREREAD_SIZE:
--	case LB_GET_PREREAD_INFO: {
--		struct lb_preread_hdr hdr;
-+static void drop_all(void)
-+{
-+	unsigned int i;
- 
 -		if (!uarg)
 -			return -EINVAL;
 -		if (copy_from_user(&hdr, uarg, sizeof(hdr)))
 -			return -EFAULT;
 -		/* No recorded preread profile yet; iorapd skips cleanly. */
++static void drop_all(void)
++{
++	unsigned int i;
++
 +	mi_clear_hot(GLOBAL_ROOT_UID, NULL);
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++)
 +		iorap2_free_capture(iorap2_detach(i));
@@ -1406,60 +1487,78 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 + * used by mi_lb_pagecache_collect(), pinning IDs under RCU. Reject a
 + * different UID or a recycled numeric PID as the owner of a capture.
 + */
-+static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread)
++static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread,
++				     bool *defer)
 +{
 +	struct task_struct *task;
-+	struct pid *group = NULL, *pinned = NULL;
-+	unsigned int retries = 0;
-+	u64 until = 0;
++	struct pid *group = NULL;
++	kuid_t owner;
 +
 +	if (!nr || nr > INT_MAX)
 +		return NULL;
-+again:
 +	rcu_read_lock();
-+	task = pid_task(pinned ? pinned : find_vpid(nr), PIDTYPE_PID);
-+	if (!task || !pid_alive(task) ||
-+	    (pinned && (task_pid(task) != pinned || task != task->group_leader))) {
++	task = pid_task(find_vpid(nr), PIDTYPE_PID);
++	if (!task || !pid_alive(task)) {
 +		if (thread)
 +			start_not_found++;
-+		if (pinned)
-+			uid_retry_gone++;
-+	} else if (uid_eq(task_uid(task), uid) &&
-+		   uid_eq(task_uid(task->group_leader), uid)) {
-+		group = get_pid(task_tgid(task));
-+		if (thread)
-+			*thread = get_pid(task_pid(task));
-+		if (pinned)
-+			uid_recovered++;
-+	} else if (thread && task == task->group_leader &&
-+		   uid_eq(task_uid(task), GLOBAL_ROOT_UID) &&
-+		   retries < 4 && (!pinned || ktime_get_ns() < until)) {
-+		/*
-+		 * START can race zygote specialization. Pin the original
-+		 * PID object, leave RCU before sleeping and recheck both
-+		 * UIDs. Never retry a different app UID or a stop request.
-+		 */
-+		if (!pinned) {
-+			pinned = get_pid(task_pid(task));
-+			until = ktime_get_ns() + 2 * NSEC_PER_MSEC;
-+			uid_retry++;
-+		}
-+		rcu_read_unlock();
-+		retries++;
-+		usleep_range(250, 500);
-+		goto again;
-+	} else if (thread) {
-+		start_uid_mismatch++;
-+		if (pinned)
-+			uid_retry_failed++;
-+		if (task == task->group_leader)
-+			uid_mismatch_leader++;
-+		else
-+			uid_mismatch_thread++;
++		goto out;
 +	}
++	owner = task_uid(task);
++	if (thread && defer && task == task->group_leader &&
++	    task_pid(task) == task_tgid(task) && uid_eq(owner, GLOBAL_ROOT_UID)) {
++		*defer = true;
++	} else if (!uid_eq(owner, uid) || !uid_eq(task_uid(task->group_leader), uid)) {
++		if (thread) {
++			start_uid_mismatch++;
++			if (task == task->group_leader)
++				uid_mismatch_leader++;
++			else
++				uid_mismatch_thread++;
++		}
++		goto out;
++	}
++	group = get_pid(task_tgid(task));
++	if (group && thread)
++		*thread = get_pid(task_pid(task));
++out:
 +	rcu_read_unlock();
-+	put_pid(pinned);
 +	return group;
++}
++
++/* Called with the ioctl mutex. The hook only advances WAIT, never
++ * detaches a slot. Failed identities cannot become ready again.
++ */
++static enum mi_lb_identity mi_lb_check_slot(unsigned int slot)
++{
++	struct iorap2_capture *c = iorap2_active[slot];
++	enum mi_lb_identity state;
++	unsigned long flags;
++
++	spin_lock_irqsave(&iorap2_capture_lock, flags);
++	if (c->identity == MI_LB_WAIT)
++		uid_checks++;
++	state = mi_lb_resolve_locked(c, false);
++	spin_unlock_irqrestore(&iorap2_capture_lock, flags);
++	if (state != MI_LB_WAIT && state != MI_LB_READY)
++		iorap2_free_capture(iorap2_detach(slot));
++	return state;
++}
++
++static void mi_lb_verify_work(struct work_struct *work)
++{
++	unsigned int i;
++	bool again = false;
++
++	mutex_lock(&iorap2_ioctl_lock);
++	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
++		if (!iorap2_active[i])
++			continue;
++		if (mi_lb_check_slot(i) == MI_LB_WAIT)
++			again = true;
++	}
++	if (again)
++		schedule_delayed_work(&uid_work, msecs_to_jiffies(16));
++	mutex_unlock(&iorap2_ioctl_lock);
 +}
 +
 +/* MiCode's compiler_work wakes the compiler at two seconds even when
@@ -1474,6 +1573,12 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +
 +	if (!capture)
 +		return;
++	if (capture->identity != MI_LB_READY) {
++		if (capture->identity == MI_LB_WAIT)
++			capture->identity = MI_LB_TIMEOUT;
++		iorap2_free_capture(capture);
++		return;
++	}
 +	expired++;
 +	ret = iorap2_compile(capture);
 +	if (!ret)
@@ -1484,9 +1589,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		auto_failed++;
 +	iorap2_free_capture(capture);
 +}
-+
+ 
+-static int __init xiaomi_iorap_init(void)
 +static void mi_lb_do_compile(struct work_struct *work)
-+{
+ {
 +	unsigned long next = 0, now;
 +	unsigned int i;
 +	bool pending = false;
@@ -1521,10 +1627,14 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	unsigned int i, free_slot = IORAP2_SESSIONS;
 +	unsigned long flags;
 +	struct pid *pid, *thread = NULL;
++	bool defer = false, discard = false;
 +	kuid_t uid;
 +	u32 nr;
-+	int ret;
-+
+ 	int ret;
+ 
+-	BUILD_BUG_ON(LB_GET_VERSION != 0x80044c14U);
+-	BUILD_BUG_ON(LB_GET_PREREAD_SIZE != 0xc1084c07U);
+-	BUILD_BUG_ON(LB_GET_PREREAD_INFO != 0xc1084c08U);
 +	if (copy_from_user(&request, arg, sizeof(request)))
 +		return -EFAULT;
 +	if (!request.package[0] || !memchr(request.package, '\0', sizeof(request.package)))
@@ -1535,6 +1645,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	nr = le32_to_cpu(request.pid);
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
 +		capture = iorap2_active[i];
++		if (capture && cmd == IORAP2_V3_START) {
++			mi_lb_check_slot(i);
++			capture = iorap2_active[i];
++		}
 +		/* A new START can beat the worker. Do not overwrite a due record.
 +		 * A pending ABORT or CLEAR still discards the matching capture.
 +		 */
@@ -1555,10 +1669,22 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		}
 +		if ((cmd == IORAP2_V3_FINISH || cmd == IORAP2_V3_CANCEL) && nr) {
 +			bool same;
- 
--static int __init xiaomi_iorap_init(void)
-+			pid = iorap2_owner_tgid(nr, uid, NULL);
++
++			pid = iorap2_owner_tgid(nr, uid, NULL, NULL);
 +			same = pid && pid == capture->pid;
++			/* A stop may discard a still-unverified reservation
++			 * only for the original pinned leader.
++			 */
++			if (!same && !pid) {
++				struct pid *leader = find_get_pid(nr);
++
++				spin_lock_irqsave(&iorap2_capture_lock, flags);
++				discard = leader == capture->pid &&
++					  capture->identity != MI_LB_READY;
++				same = discard;
++				spin_unlock_irqrestore(&iorap2_capture_lock, flags);
++				put_pid(leader);
++			}
 +			put_pid(pid);
 +			if (!same) {
 +				stop_mismatch++;
@@ -1566,7 +1692,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +			}
 +		}
 +		capture = iorap2_detach(i);
-+		if (cmd == IORAP2_V3_FINISH) {
++		if (cmd == IORAP2_V3_FINISH && !discard &&
++		    capture->identity == MI_LB_READY) {
 +			ret = iorap2_compile(capture);
 +			iorap2_free_capture(capture);
 +			return ret == -ENOENT ? 0 : ret;
@@ -1586,7 +1713,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		return -EBUSY;
 +	if (!nr || nr > INT_MAX)
 +		return -EINVAL;
-+	pid = iorap2_owner_tgid(nr, uid, &thread);
++	pid = iorap2_owner_tgid(nr, uid, &thread, &defer);
 +	if (!pid)
 +		return -ESRCH;
 +	/* Repeated starts from threads in the same launch must not erase
@@ -1597,10 +1724,25 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		mi_lb_compiler_do_work(free_slot);
 +		old = NULL;
 +	}
++	/* An unverified START must never displace a different launch. */
++	if (old && defer && old->pid != pid) {
++		put_pid(thread);
++		put_pid(pid);
++		return -EBUSY;
++	}
 +	if (old && old->pid == pid) {
++		enum mi_lb_identity state;
++
 +		spin_lock_irqsave(&iorap2_capture_lock, flags);
-+		add_pid_to_pids(old, thread);
++		state = mi_lb_resolve_locked(old, false);
++		if (state == MI_LB_READY && !defer)
++			add_pid_to_pids(old, thread);
 +		spin_unlock_irqrestore(&iorap2_capture_lock, flags);
++		if (state != MI_LB_READY && !(state == MI_LB_WAIT && defer)) {
++			put_pid(thread);
++			put_pid(pid);
++			return -ESRCH;
++		}
 +		put_pid(thread);
 +		joined_starts++;
 +		if (pid_vnr(pid) != nr)
@@ -1615,6 +1757,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		return -ENOMEM;
 +	}
 +	capture->pid = pid;
++	if (defer) {
++		capture->identity = MI_LB_WAIT;
++		capture->verify_until = jiffies + MI_LB_UID_TIME;
++		uid_retry++;
++	}
 +	add_pid_to_pids(capture, thread);
 +	put_pid(thread);
 +	capture->pages_left = SZ_16M / PAGE_SIZE;
@@ -1632,12 +1779,15 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	iorap2_free_capture(old);
 +	if (pid_vnr(pid) != nr)
 +		tid_starts++;
-+	iorap2_starts++;
++	if (defer)
++		schedule_delayed_work(&uid_work, 1);
++	else
++		iorap2_starts++;
 +	return 0;
 +}
 +
 +static int iorap2_query(struct iorap2_client *client, unsigned int cmd, void __user *arg)
- {
++{
 +	union {
 +		struct lb_owner key;
 +		struct lb_app_preread_info old;
@@ -1650,15 +1800,14 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	kuid_t uid;
 +	size_t size;
 +	__le64 capacity;
- 	int ret;
++	int ret;
  
--	BUILD_BUG_ON(LB_GET_VERSION != 0x80044c14U);
--	BUILD_BUG_ON(LB_GET_PREREAD_SIZE != 0xc1084c07U);
--	BUILD_BUG_ON(LB_GET_PREREAD_INFO != 0xc1084c08U);
+-	ret = misc_register(&iorap_misc);
 +	if (sizing) {
 +		u32 first;
  
--	ret = misc_register(&iorap_misc);
+-	if (ret) {
+-		pr_err("failed to register /dev/iorap_dev: %d\n", ret);
 +		client->generation = 0;
 +		queries++;
 +		if (get_user(first, (u32 __user *)arg))
@@ -1702,9 +1851,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +		}
 +		if (legacy) {
 +			struct lb_app_preread_info_size __user *reply = arg;
- 
--	if (ret) {
--		pr_err("failed to register /dev/iorap_dev: %d\n", ret);
++
 +			if (put_user(size + sizeof(*reply), &reply->info_size))
 +				return -EFAULT;
 +		} else {
@@ -1759,7 +1906,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	if (!enabled) {
 +		mutex_unlock(&iorap2_ioctl_lock);
 +		return -ENODATA;
- 	}
++	}
 +	switch (cmd) {
 +	case LB_GET_APP_NAMES:
 +		ret = mi_lb_dealwith_get_app_names(arg);
@@ -1803,16 +1950,16 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	default:
 +		ret = -ENOTTY;
 +		break;
-+	}
+ 	}
 +	mutex_unlock(&iorap2_ioctl_lock);
 +	return ret;
 +}
-+
+ 
+-	pr_info("registered /dev/iorap_dev (driver v3.0)\n");
 +static int iorap2_open(struct inode *inode, struct file *file)
 +{
 +	struct iorap2_client *client;
- 
--	pr_info("registered /dev/iorap_dev (driver v3.0)\n");
++
 +	if (!iorap2_authorized())
 +		return -EACCES;
 +	client = kzalloc(sizeof(*client), GFP_KERNEL);
@@ -1858,9 +2005,21 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +
 +static int stats_show(struct seq_file *m, void *unused)
 +{
++	unsigned int i, waiting = 0;
++	unsigned long flags;
++	u64 recovered, first_io;
++
 +	mutex_lock(&iorap2_ioctl_lock);
++	spin_lock_irqsave(&iorap2_capture_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++)
++		if (iorap2_active[i] && iorap2_active[i]->identity != MI_LB_READY)
++			waiting++;
++	recovered = uid_recovered;
++	first_io = uid_first_io;
++	spin_unlock_irqrestore(&iorap2_capture_lock, flags);
 +	seq_printf(m, "enabled=%u active=%u starts=%llu records=%llu empty=%llu expired=%llu\n",
-+		   enabled, iorap2_nr_active, iorap2_starts, iorap2_published, empty, expired);
++		   enabled, iorap2_nr_active - waiting, iorap2_starts + recovered,
++		   iorap2_published, empty, expired);
 +	seq_printf(m, "start_errors=%llu timed=%u\n", start_errors, READ_ONCE(timed));
 +	seq_printf(m, "tid_starts=%llu joined=%llu not_found=%llu uid_mismatch=%llu invalid=%llu busy=%llu nomem=%llu fault=%llu\n",
 +		   tid_starts, joined_starts, start_not_found, start_uid_mismatch,
@@ -1870,7 +2029,9 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	seq_printf(m, "uid_mismatch_leader=%llu uid_mismatch_thread=%llu\n",
 +		   uid_mismatch_leader, uid_mismatch_thread);
 +	seq_printf(m, "uid_retry=%llu uid_recovered=%llu uid_retry_gone=%llu uid_retry_failed=%llu\n",
-+		   uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed);
++		   uid_retry, recovered, uid_retry_gone, uid_retry_failed);
++	seq_printf(m, "uid_pending=%u uid_checks=%llu uid_first_io=%llu uid_timeout=%llu uid_cancelled=%llu\n",
++		   waiting, uid_checks, first_io, uid_timeout, uid_cancelled);
 +	seq_printf(m, "v3_sizes=%llu legacy_sizes=%llu preread_ok=%llu preread_failed=%llu pte_failed=%llu pte_missed=%llu\n",
 +		   size_v3, size_legacy, preread_ok, preread_failed, pte_failed, pte_missed);
 +	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
@@ -1929,6 +2090,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
 +	unregister_trace_android_vh_filemap_map_pages(iorap2_map, NULL);
 +	unregister_trace_android_vh_filemap_read(iorap2_read, NULL);
 +	tracepoint_synchronize_unregister();
++	cancel_delayed_work_sync(&uid_work);
 +	cancel_delayed_work_sync(&compiler_work);
 +#ifndef MODULE
 +	cancel_delayed_work_sync(&hot_sweep_work);
@@ -1942,10 +2104,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa
  MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("Rothko HyperOS IORap2 MiCode and V3 launch recorder");
 diff --git a/mm/Kconfig b/mm/Kconfig
-index 93798138829c1db9bdc1fcf484aad503e8b917cd..83ff65f1a1833cdda0229d09d6390519d7674d55 100644
+index 93798138829c1db9bdc1fcf484aad503e8b917cd..d0d729846c95bd95ba2f115c70d043704fdc906d 100644
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
-@@ -173,6 +173,43 @@ config MEMCOMP_DEFAULT_COMPRESSOR
+@@ -173,6 +173,45 @@ config MEMCOMP_DEFAULT_COMPRESSOR
  	  implementation registered later can enable batched compression
  	  without changing that choice.
  
@@ -1976,8 +2138,10 @@ index 93798138829c1db9bdc1fcf484aad503e8b917cd..83ff65f1a1833cdda0229d09d6390519
 +	bool "Rothko limited asynchronous slab reclaim"
 +	depends on ARM64 && MEMCG && LRU_GEN && SYSFS
 +	help
-+	  Allow one outstanding non-root memcg slab scan after direct
-+	  reclaim has met its target. Start in adaptive mode. Use zero for sync.
++	  Keep the initial root scan synchronous. After global direct
++	  reclaim meets its target, allow one outstanding group scan.
++	  Rate-limit repeat root scans and use a slow-scan hint for other
++	  groups. Write zero to slab_async_mode for synchronous reclaim.
 +
 +config ROTHKO_MI_RECLAIM
 +	bool "Rothko on-demand reclaim and foreground file-first hint"
@@ -2691,7 +2855,7 @@ index b3ed60aa35c1a04122ab564f1f390ba1a1b33bcb..1b1f2a4acf22e7607c465ce78789c568
  }
  
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead3dbac140 100644
+index 0c786688f299bbe234a46f743d439b89c5f6e97b..ed825db452a52544600fa3e01cbdff3918ffe681 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
 @@ -22,6 +22,10 @@
@@ -2868,20 +3032,21 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
  
  #ifdef CONFIG_MEMCOMP
  	if (!sc->may_swap && !memcomp_available())
-@@ -5716,6 +5822,260 @@ check_abort:
+@@ -5716,6 +5822,326 @@ check_abort:
  	return nr_to_scan < 0;
  }
  
 +#ifdef CONFIG_ROTHKO_KSHRINK_SLABD
 +/*
-+ * Inspired by the kshrink_slabd experiment in Melt (marble v5.3).
-+ * Never bypass shrink_slab() via a global hook. Only a non-root MGLRU
-+ * tail scan after the allocator's page target has already been met may
-+ * move to the worker. Do not borrow the caller's scan_control or credit
-+ * pages reclaimed later to the allocation currently in progress.
++ * MiCode piano-w-oss and bixi-v-oss use a single job and a one-second
++ * gate. Keep the initial root scan in lru_gen_shrink_node() synchronous.
++ * With memcg enabled, shrink_one() can revisit root after LRU reclaim.
++ * Only transfer this second scan after meeting the target. Never lend
++ * scan_control to the worker or credit its pages to the caller.
 + */
 +#define ROTHKO_SLAB_SLOW_NS	(1ULL * NSEC_PER_MSEC)
 +#define ROTHKO_SLAB_HOT_NS	(1000ULL * NSEC_PER_MSEC)
++#define ROTHKO_ROOT_GAP_NS	(1000ULL * NSEC_PER_MSEC)
 +
 +struct rothko_slab_sample {
 +	atomic64_t calls;
@@ -2904,7 +3069,16 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +static struct rothko_slab_job rothko_slab_job;
 +static bool rothko_slab_busy;
 +static unsigned int rothko_slab_mode __read_mostly = 1;
-+static u64 rothko_slab_hot_until;
++static u64 rothko_slab_hot_until, rothko_root_next;
++static atomic64_t rothko_slab_root_visits = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_root_eligible = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_root_limited = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_root_queued = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_root_done = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_below_target = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_pressure = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_context = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_protected = ATOMIC64_INIT(0);
 +static atomic64_t rothko_slab_eligible = ATOMIC64_INIT(0);
 +static atomic64_t rothko_slab_armed = ATOMIC64_INIT(0);
 +static atomic64_t rothko_slab_cold = ATOMIC64_INIT(0);
@@ -2929,19 +3103,47 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +	       !(current->flags & (PF_KTHREAD | PF_EXITING));
 +}
 +
++static bool rothko_slab_available(struct mem_cgroup *memcg)
++{
++	if (!memcg || mem_cgroup_disabled() || !mem_cgroup_online(memcg))
++		return false;
++	return mem_cgroup_is_root(memcg) ||
++	       (!mem_cgroup_below_min(NULL, memcg) &&
++		!mem_cgroup_below_low(NULL, memcg));
++}
++
++/* Global direct reclaim only. Include pages already freed but waiting
++ * for flush_reclaim_state(). Leave both counters untouched.
++ */
 +static bool rothko_slab_tail(struct scan_control *sc, struct mem_cgroup *memcg)
 +{
-+	return memcg && !mem_cgroup_is_root(memcg) &&
-+	       sc->nr_to_reclaim && sc->nr_reclaimed >= sc->nr_to_reclaim &&
-+	       !sc->order && sc->priority >= DEF_PRIORITY - 2 &&
-+	       !sc->memcg_low_reclaim && !sc->memcg_full_walk &&
-+	       !sc->compaction_ready && !sc->file_is_tiny &&
-+	       (sc->gfp_mask & GFP_KERNEL) == GFP_KERNEL &&
-+	       !(sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC |
-+				 __GFP_NORETRY | __GFP_RETRY_MAYFAIL)) &&
-+	       !fatal_signal_pending(current) && !tsk_is_oom_victim(current) &&
-+	       mem_cgroup_online(memcg) && !mem_cgroup_below_min(NULL, memcg) &&
-+	       !mem_cgroup_below_low(NULL, memcg);
++	struct reclaim_state *rs = current->reclaim_state;
++
++	if (!sc->nr_to_reclaim ||
++	    (sc->nr_reclaimed < sc->nr_to_reclaim &&
++	     (!rs || rs->reclaimed < sc->nr_to_reclaim - sc->nr_reclaimed))) {
++		atomic64_inc(&rothko_slab_below_target);
++		return false;
++	}
++	/* Match the lower bound in set_initial_priority(). */
++	if (sc->order || sc->priority < DEF_PRIORITY / 2 ||
++	    sc->memcg_low_reclaim || sc->memcg_full_walk ||
++	    sc->compaction_ready || sc->file_is_tiny) {
++		atomic64_inc(&rothko_slab_pressure);
++		return false;
++	}
++	if ((sc->gfp_mask & GFP_KERNEL) != GFP_KERNEL ||
++	    (sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC |
++			     __GFP_NORETRY | __GFP_RETRY_MAYFAIL)) ||
++	    fatal_signal_pending(current) || tsk_is_oom_victim(current)) {
++		atomic64_inc(&rothko_slab_context);
++		return false;
++	}
++	if (!rothko_slab_available(memcg)) {
++		atomic64_inc(&rothko_slab_protected);
++		return false;
++	}
++	return true;
 +}
 +
 +static void rothko_slab_worker(struct work_struct *work)
@@ -2952,9 +3154,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +	u64 start = ktime_get_ns();
 +
 +	atomic64_add(start - job.queued_at, &rothko_slab_wait_ns);
-+	if (node_online(job.nid) && mem_cgroup_online(job.memcg) &&
-+	    !mem_cgroup_below_min(NULL, job.memcg) &&
-+	    !mem_cgroup_below_low(NULL, job.memcg)) {
++	if (node_online(job.nid) && rothko_slab_available(job.memcg)) {
 +		fs_reclaim_acquire(job.gfp);
 +		flags = memalloc_noreclaim_save();
 +		set_task_reclaim_state(current, &rs);
@@ -2963,6 +3163,8 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +		memalloc_noreclaim_restore(flags);
 +		fs_reclaim_release(job.gfp);
 +		atomic64_add(rs.reclaimed, &rothko_slab_pages);
++		if (mem_cgroup_is_root(job.memcg))
++			atomic64_inc(&rothko_slab_root_done);
 +		rothko_slab_record(&rothko_work_sample, ktime_get_ns() - start);
 +	} else {
 +		atomic64_inc(&rothko_slab_skipped);
@@ -2980,6 +3182,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +			       struct mem_cgroup *memcg, u64 now)
 +{
 +	struct workqueue_struct *wq = smp_load_acquire(&rothko_slab_wq);
++	bool root = mem_cgroup_is_root(memcg);
 +	bool queued = false, put = false;
 +
 +	if (!wq || !spin_trylock(&rothko_slab_lock)) {
@@ -2988,7 +3191,11 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +	}
 +	if (!rothko_slab_mode)
 +		goto out;
-+	if (rothko_slab_mode == 1 && now >= rothko_slab_hot_until) {
++	if (rothko_slab_mode == 1 && root && now < rothko_root_next) {
++		atomic64_inc(&rothko_slab_root_limited);
++		goto out;
++	}
++	if (rothko_slab_mode == 1 && !root && now >= rothko_slab_hot_until) {
 +		atomic64_inc(&rothko_slab_cold);
 +		goto out;
 +	}
@@ -3002,7 +3209,12 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +	WRITE_ONCE(rothko_slab_busy, true);
 +	queued = queue_work(wq, &rothko_slab_work);
 +	if (queued) {
-+		rothko_slab_hot_until = 0;
++		if (root) {
++			rothko_root_next = now + ROTHKO_ROOT_GAP_NS;
++			atomic64_inc(&rothko_slab_root_queued);
++		} else {
++			rothko_slab_hot_until = 0;
++		}
 +		atomic64_inc(&rothko_slab_queued);
 +		goto out;
 +	}
@@ -3020,15 +3232,20 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
 +				     struct mem_cgroup *memcg)
 +{
-+	bool tail;
++	bool root, tail;
 +	u64 start, end;
 +
 +	if (!READ_ONCE(rothko_slab_mode) || !rothko_slab_direct(sc)) {
 +		shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
 +		return;
 +	}
++	root = memcg && !mem_cgroup_disabled() && mem_cgroup_is_root(memcg);
++	if (root)
++		atomic64_inc(&rothko_slab_root_visits);
 +	tail = rothko_slab_tail(sc, memcg);
 +	if (tail) {
++		if (root)
++			atomic64_inc(&rothko_slab_root_eligible);
 +		atomic64_inc(&rothko_slab_eligible);
 +		if (rothko_slab_submit(sc, nid, memcg, ktime_get_ns()))
 +			return;
@@ -3044,8 +3261,8 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +	 * the page target. Learn from that stall, but never transfer the
 +	 * pre-target scan itself. A single expiring hint cannot stack.
 +	 */
-+	if (end - start < ROTHKO_SLAB_SLOW_NS || !memcg ||
-+	    mem_cgroup_is_root(memcg) || sc->order || !sc->nr_to_reclaim ||
++	if (end - start < ROTHKO_SLAB_SLOW_NS || root || !memcg ||
++	    mem_cgroup_disabled() || sc->order || !sc->nr_to_reclaim ||
 +	    !spin_trylock(&rothko_slab_lock))
 +		return;
 +	if (rothko_slab_mode == 1 && end > rothko_slab_hot_until) {
@@ -3074,6 +3291,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +	spin_lock(&rothko_slab_lock);
 +	WRITE_ONCE(rothko_slab_mode, mode);
 +	rothko_slab_hot_until = 0;
++	rothko_root_next = 0;
 +	spin_unlock(&rothko_slab_lock);
 +	return len;
 +}
@@ -3089,7 +3307,10 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +		"tail_calls=%lld tail_ns=%lld tail_slow=%lld eligible=%lld "
 +		"queued=%lld fallback=%lld skipped=%lld wait_ns=%lld "
 +		"done=%lld work_ns=%lld work_slow=%lld pages=%lld "
-+		"armed=%lld cold=%lld\n",
++		"armed=%lld cold=%lld "
++		"root_visits=%lld root_eligible=%lld root_limited=%lld "
++		"root_queued=%lld root_done=%lld "
++		"below_target=%lld pressure=%lld context=%lld protected=%lld\n",
 +		READ_ONCE(rothko_slab_mode),
 +		(unsigned int)!!smp_load_acquire(&rothko_slab_wq),
 +		(unsigned int)READ_ONCE(rothko_slab_busy),
@@ -3098,7 +3319,16 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
 +		SLAB_COUNT(rothko_slab_queued), SLAB_COUNT(rothko_slab_fallback),
 +		SLAB_COUNT(rothko_slab_skipped), SLAB_COUNT(rothko_slab_wait_ns),
 +		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages),
-+		SLAB_COUNT(rothko_slab_armed), SLAB_COUNT(rothko_slab_cold));
++		SLAB_COUNT(rothko_slab_armed), SLAB_COUNT(rothko_slab_cold),
++		SLAB_COUNT(rothko_slab_root_visits),
++		SLAB_COUNT(rothko_slab_root_eligible),
++		SLAB_COUNT(rothko_slab_root_limited),
++		SLAB_COUNT(rothko_slab_root_queued),
++		SLAB_COUNT(rothko_slab_root_done),
++		SLAB_COUNT(rothko_slab_below_target),
++		SLAB_COUNT(rothko_slab_pressure),
++		SLAB_COUNT(rothko_slab_context),
++		SLAB_COUNT(rothko_slab_protected));
 +#undef SLAB_SAMPLE
 +#undef SLAB_COUNT
 +}
@@ -3129,7 +3359,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
  static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
  {
  	bool success;
-@@ -5744,7 +6104,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
+@@ -5744,7 +6170,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
  
  	success = try_to_shrink_lruvec(lruvec, sc);
  
@@ -3138,7 +3368,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
  
  	if (!sc->proactive)
  		vmpressure(sc->gfp_mask, memcg, false, sc->nr_scanned - scanned,
-@@ -6125,7 +6485,49 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
+@@ -6125,7 +6551,49 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
  
  static struct kobj_attribute lru_gen_enabled_attr = __ATTR_RW(enabled);
  
@@ -3188,7 +3418,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
  	&lru_gen_min_ttl_attr.attr,
  	&lru_gen_enabled_attr.attr,
  	NULL
-@@ -6586,6 +6988,10 @@ static int __init init_lru_gen(void)
+@@ -6586,6 +7054,10 @@ static int __init init_lru_gen(void)
  
  	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group))
  		pr_err("lru_gen: failed to create sysfs group\n");
@@ -3199,7 +3429,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
  
  	debugfs_create_file_aux_num("lru_gen", 0644, NULL, NULL, false,
  				    &lru_gen_rw_fops);
-@@ -7262,6 +7668,9 @@ retry:
+@@ -7262,6 +7734,9 @@ retry:
  					sc->priority);
  		sc->nr_scanned = 0;
  		shrink_zones(zonelist, sc);
@@ -3209,7 +3439,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead
  
  		if (sc->nr_reclaimed >= sc->nr_to_reclaim)
  			break;
-@@ -7511,6 +7920,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+@@ -7511,6 +7986,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
  	if (throttle_direct_reclaim(sc.gfp_mask, zonelist, nodemask))
  		return 1;
  

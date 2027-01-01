@@ -64,7 +64,7 @@ typedef int64_t s64,__s64;
 #define _IOW(t,n,v) (n)
 #define module_param_named(a,b,c,d)
 #define copy_from_user(d,s,n) (memcpy(d,s,n),0)
-struct task_struct {int pid,tgid,flags,refs,policy,nice,mm;};
+struct task_struct {int pid,tgid,flags,refs,policy,nice,mm;struct reclaim_state *reclaim_state;};
 static struct task_struct tasks[32],*current=&tasks[0];
 '''
 body=common+r"""
@@ -85,6 +85,8 @@ struct folio {int flags, maps;};
 #define folio_mapcount(p) ((p)->maps)
 enum folio_references { FOLIOREF_RECLAIM, FOLIOREF_RECLAIM_CLEAN, FOLIOREF_KEEP, FOLIOREF_ACTIVATE };
 struct mem_cgroup {int root,offline,low,min,refs;};
+static bool mem_disabled;
+#define mem_cgroup_disabled() mem_disabled
 #define mem_cgroup_online(c) (!(c)->offline)
 #define mem_cgroup_is_root(c) ((c)->root)
 #define mem_cgroup_below_min(k,c) ((c)->min)
@@ -173,6 +175,10 @@ struct readahead_control {struct address_space *mapping;};
 struct file_ra_state;
 """
 body+=part(vm,"static unsigned int mi_rmap_threshold","#endif")
+node=fn(vm,"lru_gen_shrink_node")
+assert node.index("shrink_root_memcg_slab(") < node.index("shrink_many(")
+assert vm.count("rothko_shrink_group_slab(sc,")==1
+assert "rothko_shrink_group_slab(sc," in fn(vm,"shrink_one")
 body+=part(vm,"#define ROTHKO_SLAB_SLOW_NS","static ssize_t slab_async_mode_show")
 body+=fn(vm,"mi_mapcount_thres_store")+fn(vm,"slab_async_mode_store")
 body+=part(pa,"static unsigned int mi_extra_kb;","#endif")
@@ -273,10 +279,11 @@ int main(void){
  unsigned tries=0;
  for(int k=0;k<65536;k++){
   struct mem_cgroup cg={k&1,k&2,k&4,k&8,0};current->mm=1;current->flags=k>>4&15;
-  struct scan_control sc={.nr_to_reclaim=16,.nr_reclaimed=k&256?15:16,.order=k&512,.priority=k&1024?9:10,
+  struct scan_control sc={.nr_to_reclaim=16,.nr_reclaimed=k&256?15:16,.order=k&512,.priority=k&1024?5:6,
   .memcg_low_reclaim=k&2048,.memcg_full_walk=k&4096,.compaction_ready=k&8192,.file_is_tiny=k&16384,.gfp_mask=k&32768?7:3};
 
-  assert((rothko_slab_direct(&sc)&&rothko_slab_tail(&sc,&cg))==(k==0));tries++;
+  bool allowed=k==0 || (cg.root && !(k&~13));
+  assert((rothko_slab_direct(&sc)&&rothko_slab_tail(&sc,&cg))==allowed);tries++;
  }
  for(int k=0;k<768;k++){
    struct mem_cgroup cg={.offline=k&1};struct scan_control sc={.priority=10,.gfp_mask=3};
@@ -339,6 +346,60 @@ int main(void){
    canqueue=true;
  }
  puts("PASS slab pre-target detection, 1 ms boundary, single-use, expiry, reset and inline fallback");
+ struct mem_cgroup root={.root=1};
+ struct scan_control s={.nr_to_reclaim=32,.nr_reclaimed=31,.priority=6,.gfp_mask=3};
+ struct reclaim_state caller={0};
+ current->reclaim_state=&caller;
+ ticks=100;step_ns=100;
+ assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
+ int baseline=shrinks;
+ rothko_shrink_group_slab(&s,1,&root);
+ assert(!root.refs && shrinks==baseline+1);
+ caller.reclaimed=1;
+ rothko_shrink_group_slab(&s,1,&root);
+ assert(rothko_slab_busy && root.refs==1 && shrinks==baseline+1);
+ assert(s.nr_reclaimed==31 && caller.reclaimed==1);
+ u64 next=rothko_root_next;
+ assert(next==ticks+ROTHKO_ROOT_GAP_NS);
+ rothko_slab_worker(NULL);
+ assert(rothko_slab_root_done==1 && !root.refs && !rothko_slab_busy);
+ assert(!acquired && !saved && !rs_active && caller.reclaimed==1);
+ ticks=next-step_ns-1;
+ rothko_shrink_group_slab(&s,1,&root);
+ assert(rothko_slab_root_limited==1 && shrinks==baseline+3 && !root.refs);
+ ticks=next-step_ns;
+ rothko_shrink_group_slab(&s,1,&root);
+ assert(rothko_slab_busy && root.refs==1 && rothko_slab_root_queued==2);
+ rothko_slab_worker(NULL);
+ assert(rothko_slab_root_done==2 && shrinks==baseline+4);
+ assert(slab_async_mode_store(NULL,NULL,"2",1)==1);
+ current->reclaim_state=NULL;s.nr_reclaimed=32;
+ for(int i=0;i<4096;i++){
+   bool send=(i&255)==0;
+   online=1;mem_disabled=!!(i&1);canqueue=!(i&2);lockok=!(i&4);
+   s.priority=i&8?5:6;s.nr_reclaimed=i&16?31:32;
+   s.proactive=i&32;s.hibernation_mode=i&64;s.target_mem_cgroup=i&128;
+   int before=shrinks;
+   u64 done=rothko_slab_root_done, skipped=rothko_slab_skipped;
+   rothko_shrink_group_slab(&s,1,&root);
+   assert(root.refs==send && rothko_slab_busy==send);
+   assert(shrinks==before+!send);
+   if(send){
+     rothko_shrink_group_slab(&s,1,&root);
+     assert(shrinks==before+1 && root.refs==1);
+     online=!(i&256);root.offline=i&512;mem_disabled=!!(i&1024);
+     if(i&2048)assert(slab_async_mode_store(NULL,NULL,"0",1)==1);
+     bool ran=online && !root.offline && !mem_disabled;
+     rothko_slab_worker(NULL);
+     assert(shrinks==before+1+ran && rothko_slab_root_done==done+ran);
+     assert(rothko_slab_skipped==skipped+!ran && !root.refs && !rothko_slab_busy);
+     root.offline=0;
+     assert(slab_async_mode_store(NULL,NULL,"2",1)==1);
+   }
+ }
+ puts("PASS repeat root: direct target, pending page credit without double count, 1 second boundary, 4096 worker, pressure and fallback cases");
+ assert(!rothko_slab_busy && !root.refs && !acquired && !saved && !rs_active);
+
  return 0;
 }
 """

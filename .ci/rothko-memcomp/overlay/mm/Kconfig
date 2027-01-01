@@ -200,8 +200,10 @@ config ROTHKO_KSHRINK_SLABD
 	bool "Rothko limited asynchronous slab reclaim"
 	depends on ARM64 && MEMCG && LRU_GEN && SYSFS
 	help
-	  Allow one outstanding non-root memcg slab scan after direct
-	  reclaim has met its target. Start in adaptive mode. Use zero for sync.
+	  Keep the initial root scan synchronous. After global direct
+	  reclaim meets its target, allow one outstanding group scan.
+	  Rate-limit repeat root scans and use a slow-scan hint for other
+	  groups. Write zero to slab_async_mode for synchronous reclaim.
 
 config ROTHKO_MI_RECLAIM
 	bool "Rothko on-demand reclaim and foreground file-first hint"

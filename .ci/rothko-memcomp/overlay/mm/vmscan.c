@@ -5824,14 +5824,15 @@ check_abort:
 
 #ifdef CONFIG_ROTHKO_KSHRINK_SLABD
 /*
- * Inspired by the kshrink_slabd experiment in Melt (marble v5.3).
- * Never bypass shrink_slab() via a global hook. Only a non-root MGLRU
- * tail scan after the allocator's page target has already been met may
- * move to the worker. Do not borrow the caller's scan_control or credit
- * pages reclaimed later to the allocation currently in progress.
+ * MiCode piano-w-oss and bixi-v-oss use a single job and a one-second
+ * gate. Keep the initial root scan in lru_gen_shrink_node() synchronous.
+ * With memcg enabled, shrink_one() can revisit root after LRU reclaim.
+ * Only transfer this second scan after meeting the target. Never lend
+ * scan_control to the worker or credit its pages to the caller.
  */
 #define ROTHKO_SLAB_SLOW_NS	(1ULL * NSEC_PER_MSEC)
 #define ROTHKO_SLAB_HOT_NS	(1000ULL * NSEC_PER_MSEC)
+#define ROTHKO_ROOT_GAP_NS	(1000ULL * NSEC_PER_MSEC)
 
 struct rothko_slab_sample {
 	atomic64_t calls;
@@ -5854,7 +5855,16 @@ static DEFINE_SPINLOCK(rothko_slab_lock);
 static struct rothko_slab_job rothko_slab_job;
 static bool rothko_slab_busy;
 static unsigned int rothko_slab_mode __read_mostly = 1;
-static u64 rothko_slab_hot_until;
+static u64 rothko_slab_hot_until, rothko_root_next;
+static atomic64_t rothko_slab_root_visits = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_root_eligible = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_root_limited = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_root_queued = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_root_done = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_below_target = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_pressure = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_context = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_protected = ATOMIC64_INIT(0);
 static atomic64_t rothko_slab_eligible = ATOMIC64_INIT(0);
 static atomic64_t rothko_slab_armed = ATOMIC64_INIT(0);
 static atomic64_t rothko_slab_cold = ATOMIC64_INIT(0);
@@ -5879,19 +5889,47 @@ static bool rothko_slab_direct(struct scan_control *sc)
 	       !(current->flags & (PF_KTHREAD | PF_EXITING));
 }
 
+static bool rothko_slab_available(struct mem_cgroup *memcg)
+{
+	if (!memcg || mem_cgroup_disabled() || !mem_cgroup_online(memcg))
+		return false;
+	return mem_cgroup_is_root(memcg) ||
+	       (!mem_cgroup_below_min(NULL, memcg) &&
+		!mem_cgroup_below_low(NULL, memcg));
+}
+
+/* Global direct reclaim only. Include pages already freed but waiting
+ * for flush_reclaim_state(). Leave both counters untouched.
+ */
 static bool rothko_slab_tail(struct scan_control *sc, struct mem_cgroup *memcg)
 {
-	return memcg && !mem_cgroup_is_root(memcg) &&
-	       sc->nr_to_reclaim && sc->nr_reclaimed >= sc->nr_to_reclaim &&
-	       !sc->order && sc->priority >= DEF_PRIORITY - 2 &&
-	       !sc->memcg_low_reclaim && !sc->memcg_full_walk &&
-	       !sc->compaction_ready && !sc->file_is_tiny &&
-	       (sc->gfp_mask & GFP_KERNEL) == GFP_KERNEL &&
-	       !(sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC |
-				 __GFP_NORETRY | __GFP_RETRY_MAYFAIL)) &&
-	       !fatal_signal_pending(current) && !tsk_is_oom_victim(current) &&
-	       mem_cgroup_online(memcg) && !mem_cgroup_below_min(NULL, memcg) &&
-	       !mem_cgroup_below_low(NULL, memcg);
+	struct reclaim_state *rs = current->reclaim_state;
+
+	if (!sc->nr_to_reclaim ||
+	    (sc->nr_reclaimed < sc->nr_to_reclaim &&
+	     (!rs || rs->reclaimed < sc->nr_to_reclaim - sc->nr_reclaimed))) {
+		atomic64_inc(&rothko_slab_below_target);
+		return false;
+	}
+	/* Match the lower bound in set_initial_priority(). */
+	if (sc->order || sc->priority < DEF_PRIORITY / 2 ||
+	    sc->memcg_low_reclaim || sc->memcg_full_walk ||
+	    sc->compaction_ready || sc->file_is_tiny) {
+		atomic64_inc(&rothko_slab_pressure);
+		return false;
+	}
+	if ((sc->gfp_mask & GFP_KERNEL) != GFP_KERNEL ||
+	    (sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC |
+			     __GFP_NORETRY | __GFP_RETRY_MAYFAIL)) ||
+	    fatal_signal_pending(current) || tsk_is_oom_victim(current)) {
+		atomic64_inc(&rothko_slab_context);
+		return false;
+	}
+	if (!rothko_slab_available(memcg)) {
+		atomic64_inc(&rothko_slab_protected);
+		return false;
+	}
+	return true;
 }
 
 static void rothko_slab_worker(struct work_struct *work)
@@ -5902,9 +5940,7 @@ static void rothko_slab_worker(struct work_struct *work)
 	u64 start = ktime_get_ns();
 
 	atomic64_add(start - job.queued_at, &rothko_slab_wait_ns);
-	if (node_online(job.nid) && mem_cgroup_online(job.memcg) &&
-	    !mem_cgroup_below_min(NULL, job.memcg) &&
-	    !mem_cgroup_below_low(NULL, job.memcg)) {
+	if (node_online(job.nid) && rothko_slab_available(job.memcg)) {
 		fs_reclaim_acquire(job.gfp);
 		flags = memalloc_noreclaim_save();
 		set_task_reclaim_state(current, &rs);
@@ -5913,6 +5949,8 @@ static void rothko_slab_worker(struct work_struct *work)
 		memalloc_noreclaim_restore(flags);
 		fs_reclaim_release(job.gfp);
 		atomic64_add(rs.reclaimed, &rothko_slab_pages);
+		if (mem_cgroup_is_root(job.memcg))
+			atomic64_inc(&rothko_slab_root_done);
 		rothko_slab_record(&rothko_work_sample, ktime_get_ns() - start);
 	} else {
 		atomic64_inc(&rothko_slab_skipped);
@@ -5930,6 +5968,7 @@ static bool rothko_slab_submit(struct scan_control *sc, int nid,
 			       struct mem_cgroup *memcg, u64 now)
 {
 	struct workqueue_struct *wq = smp_load_acquire(&rothko_slab_wq);
+	bool root = mem_cgroup_is_root(memcg);
 	bool queued = false, put = false;
 
 	if (!wq || !spin_trylock(&rothko_slab_lock)) {
@@ -5938,7 +5977,11 @@ static bool rothko_slab_submit(struct scan_control *sc, int nid,
 	}
 	if (!rothko_slab_mode)
 		goto out;
-	if (rothko_slab_mode == 1 && now >= rothko_slab_hot_until) {
+	if (rothko_slab_mode == 1 && root && now < rothko_root_next) {
+		atomic64_inc(&rothko_slab_root_limited);
+		goto out;
+	}
+	if (rothko_slab_mode == 1 && !root && now >= rothko_slab_hot_until) {
 		atomic64_inc(&rothko_slab_cold);
 		goto out;
 	}
@@ -5952,7 +5995,12 @@ static bool rothko_slab_submit(struct scan_control *sc, int nid,
 	WRITE_ONCE(rothko_slab_busy, true);
 	queued = queue_work(wq, &rothko_slab_work);
 	if (queued) {
-		rothko_slab_hot_until = 0;
+		if (root) {
+			rothko_root_next = now + ROTHKO_ROOT_GAP_NS;
+			atomic64_inc(&rothko_slab_root_queued);
+		} else {
+			rothko_slab_hot_until = 0;
+		}
 		atomic64_inc(&rothko_slab_queued);
 		goto out;
 	}
@@ -5970,15 +6018,20 @@ out:
 static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
 				     struct mem_cgroup *memcg)
 {
-	bool tail;
+	bool root, tail;
 	u64 start, end;
 
 	if (!READ_ONCE(rothko_slab_mode) || !rothko_slab_direct(sc)) {
 		shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
 		return;
 	}
+	root = memcg && !mem_cgroup_disabled() && mem_cgroup_is_root(memcg);
+	if (root)
+		atomic64_inc(&rothko_slab_root_visits);
 	tail = rothko_slab_tail(sc, memcg);
 	if (tail) {
+		if (root)
+			atomic64_inc(&rothko_slab_root_eligible);
 		atomic64_inc(&rothko_slab_eligible);
 		if (rothko_slab_submit(sc, nid, memcg, ktime_get_ns()))
 			return;
@@ -5994,8 +6047,8 @@ static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
 	 * the page target. Learn from that stall, but never transfer the
 	 * pre-target scan itself. A single expiring hint cannot stack.
 	 */
-	if (end - start < ROTHKO_SLAB_SLOW_NS || !memcg ||
-	    mem_cgroup_is_root(memcg) || sc->order || !sc->nr_to_reclaim ||
+	if (end - start < ROTHKO_SLAB_SLOW_NS || root || !memcg ||
+	    mem_cgroup_disabled() || sc->order || !sc->nr_to_reclaim ||
 	    !spin_trylock(&rothko_slab_lock))
 		return;
 	if (rothko_slab_mode == 1 && end > rothko_slab_hot_until) {
@@ -6024,6 +6077,7 @@ static ssize_t slab_async_mode_store(struct kobject *kobj,
 	spin_lock(&rothko_slab_lock);
 	WRITE_ONCE(rothko_slab_mode, mode);
 	rothko_slab_hot_until = 0;
+	rothko_root_next = 0;
 	spin_unlock(&rothko_slab_lock);
 	return len;
 }
@@ -6039,7 +6093,10 @@ static ssize_t slab_async_stats_show(struct kobject *kobj,
 		"tail_calls=%lld tail_ns=%lld tail_slow=%lld eligible=%lld "
 		"queued=%lld fallback=%lld skipped=%lld wait_ns=%lld "
 		"done=%lld work_ns=%lld work_slow=%lld pages=%lld "
-		"armed=%lld cold=%lld\n",
+		"armed=%lld cold=%lld "
+		"root_visits=%lld root_eligible=%lld root_limited=%lld "
+		"root_queued=%lld root_done=%lld "
+		"below_target=%lld pressure=%lld context=%lld protected=%lld\n",
 		READ_ONCE(rothko_slab_mode),
 		(unsigned int)!!smp_load_acquire(&rothko_slab_wq),
 		(unsigned int)READ_ONCE(rothko_slab_busy),
@@ -6048,7 +6105,16 @@ static ssize_t slab_async_stats_show(struct kobject *kobj,
 		SLAB_COUNT(rothko_slab_queued), SLAB_COUNT(rothko_slab_fallback),
 		SLAB_COUNT(rothko_slab_skipped), SLAB_COUNT(rothko_slab_wait_ns),
 		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages),
-		SLAB_COUNT(rothko_slab_armed), SLAB_COUNT(rothko_slab_cold));
+		SLAB_COUNT(rothko_slab_armed), SLAB_COUNT(rothko_slab_cold),
+		SLAB_COUNT(rothko_slab_root_visits),
+		SLAB_COUNT(rothko_slab_root_eligible),
+		SLAB_COUNT(rothko_slab_root_limited),
+		SLAB_COUNT(rothko_slab_root_queued),
+		SLAB_COUNT(rothko_slab_root_done),
+		SLAB_COUNT(rothko_slab_below_target),
+		SLAB_COUNT(rothko_slab_pressure),
+		SLAB_COUNT(rothko_slab_context),
+		SLAB_COUNT(rothko_slab_protected));
 #undef SLAB_SAMPLE
 #undef SLAB_COUNT
 }

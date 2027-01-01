@@ -21,7 +21,6 @@
 #include <linux/build_bug.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
-#include <linux/delay.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/jiffies.h>
@@ -199,6 +198,7 @@ struct iorap2_v3_range {
 #define IORAP2_FILE_PAGES	524288U
 #define IORAP2_RECORD_BYTES	SZ_1M
 #define MI_LB_COLLECT_TIME	msecs_to_jiffies(2000)
+#define MI_LB_UID_TIME		msecs_to_jiffies(512)
 #define MI_LB_HOT_SWEEP		(10 * HZ)
 #define IORAP2_SIZE_BYTES	offsetof(struct iorap2_v3_query, file_count)
 
@@ -238,7 +238,18 @@ struct iorap2_event {
 	u16 file;
 };
 
+enum mi_lb_identity {
+	MI_LB_READY,
+	MI_LB_WAIT,
+	MI_LB_GONE,
+	MI_LB_WRONG,
+	MI_LB_TIMEOUT,
+};
+
 struct iorap2_capture {
+	/* Serialized with filemap callbacks by iorap2_capture_lock. */
+	enum mi_lb_identity identity;
+	unsigned long verify_until;
 	struct iorap2_key key;
 	struct pid *pid;
 	/* The validated leader occupies the first of MiCode's five slots. */
@@ -272,6 +283,8 @@ struct iorap2_client {
 
 static void mi_lb_do_compile(struct work_struct *work);
 static DECLARE_DELAYED_WORK(compiler_work, mi_lb_do_compile);
+static void mi_lb_verify_work(struct work_struct *work);
+static DECLARE_DELAYED_WORK(uid_work, mi_lb_verify_work);
 #ifndef MODULE
 static void mi_lb_sweep_hot(struct work_struct *work);
 static DECLARE_DELAYED_WORK(hot_sweep_work, mi_lb_sweep_hot);
@@ -291,6 +304,7 @@ static u64 pte_failed, pte_missed;
 static u64 auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch;
 static u64 uid_mismatch_leader, uid_mismatch_thread;
 static u64 uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed;
+static u64 uid_cancelled, uid_timeout, uid_first_io, uid_checks;
 static u64 iorap2_published;
 static u64 iorap2_served;
 static struct proc_dir_entry *iorap2_proc;
@@ -368,6 +382,58 @@ static void add_pid_to_pids(struct iorap2_capture *capture, struct pid *pid)
 	capture->threads[capture->nr_threads++] = get_pid(pid);
 }
 
+/*
+ * A root-owned leader can be in the middle of zygote specialization.
+ * Resolve the original PID object, never a later task with the same
+ * number. A terminal result is sticky until the slot is detached.
+ * The first matching filemap event may confirm the leader immediately,
+ * so a slow worker cannot cost us the first eligible page.
+ * Caller holds iorap2_capture_lock. No allocation or sleeping here.
+ */
+static enum mi_lb_identity mi_lb_resolve_locked(struct iorap2_capture *c, bool io)
+{
+	struct task_struct *task;
+	kuid_t uid;
+
+	if (c->identity != MI_LB_WAIT)
+		return c->identity;
+	if (time_after_eq(jiffies, c->verify_until)) {
+		c->identity = MI_LB_TIMEOUT;
+		return c->identity;
+	}
+	rcu_read_lock();
+	task = pid_task(c->pid, PIDTYPE_PID);
+	if (!task || !pid_alive(task) || task != task->group_leader ||
+	    task_pid(task) != c->pid || task_tgid(task) != c->pid) {
+		c->identity = MI_LB_GONE;
+	} else {
+		uid = task_uid(task);
+		if (uid_eq(uid, c->key.uid)) {
+			c->identity = MI_LB_READY;
+			uid_recovered++;
+			if (io)
+				uid_first_io++;
+		} else if (!uid_eq(uid, GLOBAL_ROOT_UID)) {
+			c->identity = MI_LB_WRONG;
+		}
+	}
+	rcu_read_unlock();
+	return c->identity;
+}
+
+static bool mi_lb_accept_locked(struct iorap2_capture *c, struct task_struct *task)
+{
+	if (c->pid != task_tgid(task) || !is_app_collec_pids(c, task_pid(task)) ||
+	    !time_before(jiffies, c->expires))
+		return false;
+	if (c->identity != MI_LB_READY &&
+	    mi_lb_resolve_locked(c, true) != MI_LB_READY)
+		return false;
+	return uid_eq(c->key.uid, task_uid(task)) &&
+	       (task == task->group_leader ||
+		uid_eq(c->key.uid, task_uid(task->group_leader)));
+}
+
 static void mi_lb_pagecache_collect(struct file *file, u32 first, u32 end)
 {
 	struct iorap2_capture *capture = NULL;
@@ -388,10 +454,8 @@ static void mi_lb_pagecache_collect(struct file *file, u32 first, u32 end)
 	spin_lock_irqsave(&iorap2_capture_lock, flags);
 	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
 		capture = iorap2_active[i];
-		if (capture && capture->pid == task_tgid(current) &&
-		    uid_eq(capture->key.uid, current_uid()) &&
-		    is_app_collec_pids(capture, task_pid(current)) &&
-		    time_before(jiffies, capture->expires))
+		if (capture && mi_lb_accept_locked(capture, current) &&
+		    uid_eq(capture->key.uid, current_uid()))
 			break;
 	}
 	if (i == ARRAY_SIZE(iorap2_active))
@@ -496,6 +560,23 @@ static void iorap2_free_capture(struct iorap2_capture *capture)
 
 	if (!capture)
 		return;
+	/* Detached, so no hook can now change the final state. */
+	switch (capture->identity) {
+	case MI_LB_WAIT:
+		uid_cancelled++;
+		break;
+	case MI_LB_GONE:
+		uid_retry_gone++;
+		break;
+	case MI_LB_WRONG:
+	case MI_LB_TIMEOUT:
+		uid_retry_failed++;
+		if (capture->identity == MI_LB_TIMEOUT)
+			uid_timeout++;
+		break;
+	default:
+		break;
+	}
 	for (i = 0; i < capture->nr_files; i++)
 		fput(capture->files[i].file);
 	for (i = 0; i < capture->nr_threads; i++)
@@ -1273,60 +1354,78 @@ static int iorap2_compile(struct iorap2_capture *capture)
  * used by mi_lb_pagecache_collect(), pinning IDs under RCU. Reject a
  * different UID or a recycled numeric PID as the owner of a capture.
  */
-static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread)
+static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread,
+				     bool *defer)
 {
 	struct task_struct *task;
-	struct pid *group = NULL, *pinned = NULL;
-	unsigned int retries = 0;
-	u64 until = 0;
+	struct pid *group = NULL;
+	kuid_t owner;
 
 	if (!nr || nr > INT_MAX)
 		return NULL;
-again:
 	rcu_read_lock();
-	task = pid_task(pinned ? pinned : find_vpid(nr), PIDTYPE_PID);
-	if (!task || !pid_alive(task) ||
-	    (pinned && (task_pid(task) != pinned || task != task->group_leader))) {
+	task = pid_task(find_vpid(nr), PIDTYPE_PID);
+	if (!task || !pid_alive(task)) {
 		if (thread)
 			start_not_found++;
-		if (pinned)
-			uid_retry_gone++;
-	} else if (uid_eq(task_uid(task), uid) &&
-		   uid_eq(task_uid(task->group_leader), uid)) {
-		group = get_pid(task_tgid(task));
-		if (thread)
-			*thread = get_pid(task_pid(task));
-		if (pinned)
-			uid_recovered++;
-	} else if (thread && task == task->group_leader &&
-		   uid_eq(task_uid(task), GLOBAL_ROOT_UID) &&
-		   retries < 4 && (!pinned || ktime_get_ns() < until)) {
-		/*
-		 * START can race zygote specialization. Pin the original
-		 * PID object, leave RCU before sleeping and recheck both
-		 * UIDs. Never retry a different app UID or a stop request.
-		 */
-		if (!pinned) {
-			pinned = get_pid(task_pid(task));
-			until = ktime_get_ns() + 2 * NSEC_PER_MSEC;
-			uid_retry++;
-		}
-		rcu_read_unlock();
-		retries++;
-		usleep_range(250, 500);
-		goto again;
-	} else if (thread) {
-		start_uid_mismatch++;
-		if (pinned)
-			uid_retry_failed++;
-		if (task == task->group_leader)
-			uid_mismatch_leader++;
-		else
-			uid_mismatch_thread++;
+		goto out;
 	}
+	owner = task_uid(task);
+	if (thread && defer && task == task->group_leader &&
+	    task_pid(task) == task_tgid(task) && uid_eq(owner, GLOBAL_ROOT_UID)) {
+		*defer = true;
+	} else if (!uid_eq(owner, uid) || !uid_eq(task_uid(task->group_leader), uid)) {
+		if (thread) {
+			start_uid_mismatch++;
+			if (task == task->group_leader)
+				uid_mismatch_leader++;
+			else
+				uid_mismatch_thread++;
+		}
+		goto out;
+	}
+	group = get_pid(task_tgid(task));
+	if (group && thread)
+		*thread = get_pid(task_pid(task));
+out:
 	rcu_read_unlock();
-	put_pid(pinned);
 	return group;
+}
+
+/* Called with the ioctl mutex. The hook only advances WAIT, never
+ * detaches a slot. Failed identities cannot become ready again.
+ */
+static enum mi_lb_identity mi_lb_check_slot(unsigned int slot)
+{
+	struct iorap2_capture *c = iorap2_active[slot];
+	enum mi_lb_identity state;
+	unsigned long flags;
+
+	spin_lock_irqsave(&iorap2_capture_lock, flags);
+	if (c->identity == MI_LB_WAIT)
+		uid_checks++;
+	state = mi_lb_resolve_locked(c, false);
+	spin_unlock_irqrestore(&iorap2_capture_lock, flags);
+	if (state != MI_LB_WAIT && state != MI_LB_READY)
+		iorap2_free_capture(iorap2_detach(slot));
+	return state;
+}
+
+static void mi_lb_verify_work(struct work_struct *work)
+{
+	unsigned int i;
+	bool again = false;
+
+	mutex_lock(&iorap2_ioctl_lock);
+	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
+		if (!iorap2_active[i])
+			continue;
+		if (mi_lb_check_slot(i) == MI_LB_WAIT)
+			again = true;
+	}
+	if (again)
+		schedule_delayed_work(&uid_work, msecs_to_jiffies(16));
+	mutex_unlock(&iorap2_ioctl_lock);
 }
 
 /* MiCode's compiler_work wakes the compiler at two seconds even when
@@ -1341,6 +1440,12 @@ static void mi_lb_compiler_do_work(unsigned int slot)
 
 	if (!capture)
 		return;
+	if (capture->identity != MI_LB_READY) {
+		if (capture->identity == MI_LB_WAIT)
+			capture->identity = MI_LB_TIMEOUT;
+		iorap2_free_capture(capture);
+		return;
+	}
 	expired++;
 	ret = iorap2_compile(capture);
 	if (!ret)
@@ -1388,6 +1493,7 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 	unsigned int i, free_slot = IORAP2_SESSIONS;
 	unsigned long flags;
 	struct pid *pid, *thread = NULL;
+	bool defer = false, discard = false;
 	kuid_t uid;
 	u32 nr;
 	int ret;
@@ -1402,6 +1508,10 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 	nr = le32_to_cpu(request.pid);
 	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
 		capture = iorap2_active[i];
+		if (capture && cmd == IORAP2_V3_START) {
+			mi_lb_check_slot(i);
+			capture = iorap2_active[i];
+		}
 		/* A new START can beat the worker. Do not overwrite a due record.
 		 * A pending ABORT or CLEAR still discards the matching capture.
 		 */
@@ -1423,8 +1533,21 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 		if ((cmd == IORAP2_V3_FINISH || cmd == IORAP2_V3_CANCEL) && nr) {
 			bool same;
 
-			pid = iorap2_owner_tgid(nr, uid, NULL);
+			pid = iorap2_owner_tgid(nr, uid, NULL, NULL);
 			same = pid && pid == capture->pid;
+			/* A stop may discard a still-unverified reservation
+			 * only for the original pinned leader.
+			 */
+			if (!same && !pid) {
+				struct pid *leader = find_get_pid(nr);
+
+				spin_lock_irqsave(&iorap2_capture_lock, flags);
+				discard = leader == capture->pid &&
+					  capture->identity != MI_LB_READY;
+				same = discard;
+				spin_unlock_irqrestore(&iorap2_capture_lock, flags);
+				put_pid(leader);
+			}
 			put_pid(pid);
 			if (!same) {
 				stop_mismatch++;
@@ -1432,7 +1555,8 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 			}
 		}
 		capture = iorap2_detach(i);
-		if (cmd == IORAP2_V3_FINISH) {
+		if (cmd == IORAP2_V3_FINISH && !discard &&
+		    capture->identity == MI_LB_READY) {
 			ret = iorap2_compile(capture);
 			iorap2_free_capture(capture);
 			return ret == -ENOENT ? 0 : ret;
@@ -1452,7 +1576,7 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 		return -EBUSY;
 	if (!nr || nr > INT_MAX)
 		return -EINVAL;
-	pid = iorap2_owner_tgid(nr, uid, &thread);
+	pid = iorap2_owner_tgid(nr, uid, &thread, &defer);
 	if (!pid)
 		return -ESRCH;
 	/* Repeated starts from threads in the same launch must not erase
@@ -1463,10 +1587,25 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 		mi_lb_compiler_do_work(free_slot);
 		old = NULL;
 	}
+	/* An unverified START must never displace a different launch. */
+	if (old && defer && old->pid != pid) {
+		put_pid(thread);
+		put_pid(pid);
+		return -EBUSY;
+	}
 	if (old && old->pid == pid) {
+		enum mi_lb_identity state;
+
 		spin_lock_irqsave(&iorap2_capture_lock, flags);
-		add_pid_to_pids(old, thread);
+		state = mi_lb_resolve_locked(old, false);
+		if (state == MI_LB_READY && !defer)
+			add_pid_to_pids(old, thread);
 		spin_unlock_irqrestore(&iorap2_capture_lock, flags);
+		if (state != MI_LB_READY && !(state == MI_LB_WAIT && defer)) {
+			put_pid(thread);
+			put_pid(pid);
+			return -ESRCH;
+		}
 		put_pid(thread);
 		joined_starts++;
 		if (pid_vnr(pid) != nr)
@@ -1481,6 +1620,11 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 		return -ENOMEM;
 	}
 	capture->pid = pid;
+	if (defer) {
+		capture->identity = MI_LB_WAIT;
+		capture->verify_until = jiffies + MI_LB_UID_TIME;
+		uid_retry++;
+	}
 	add_pid_to_pids(capture, thread);
 	put_pid(thread);
 	capture->pages_left = SZ_16M / PAGE_SIZE;
@@ -1498,7 +1642,10 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
 	iorap2_free_capture(old);
 	if (pid_vnr(pid) != nr)
 		tid_starts++;
-	iorap2_starts++;
+	if (defer)
+		schedule_delayed_work(&uid_work, 1);
+	else
+		iorap2_starts++;
 	return 0;
 }
 
@@ -1713,9 +1860,21 @@ static int iorap2_show(struct seq_file *m, void *unused)
 
 static int stats_show(struct seq_file *m, void *unused)
 {
+	unsigned int i, waiting = 0;
+	unsigned long flags;
+	u64 recovered, first_io;
+
 	mutex_lock(&iorap2_ioctl_lock);
+	spin_lock_irqsave(&iorap2_capture_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++)
+		if (iorap2_active[i] && iorap2_active[i]->identity != MI_LB_READY)
+			waiting++;
+	recovered = uid_recovered;
+	first_io = uid_first_io;
+	spin_unlock_irqrestore(&iorap2_capture_lock, flags);
 	seq_printf(m, "enabled=%u active=%u starts=%llu records=%llu empty=%llu expired=%llu\n",
-		   enabled, iorap2_nr_active, iorap2_starts, iorap2_published, empty, expired);
+		   enabled, iorap2_nr_active - waiting, iorap2_starts + recovered,
+		   iorap2_published, empty, expired);
 	seq_printf(m, "start_errors=%llu timed=%u\n", start_errors, READ_ONCE(timed));
 	seq_printf(m, "tid_starts=%llu joined=%llu not_found=%llu uid_mismatch=%llu invalid=%llu busy=%llu nomem=%llu fault=%llu\n",
 		   tid_starts, joined_starts, start_not_found, start_uid_mismatch,
@@ -1725,7 +1884,9 @@ static int stats_show(struct seq_file *m, void *unused)
 	seq_printf(m, "uid_mismatch_leader=%llu uid_mismatch_thread=%llu\n",
 		   uid_mismatch_leader, uid_mismatch_thread);
 	seq_printf(m, "uid_retry=%llu uid_recovered=%llu uid_retry_gone=%llu uid_retry_failed=%llu\n",
-		   uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed);
+		   uid_retry, recovered, uid_retry_gone, uid_retry_failed);
+	seq_printf(m, "uid_pending=%u uid_checks=%llu uid_first_io=%llu uid_timeout=%llu uid_cancelled=%llu\n",
+		   waiting, uid_checks, first_io, uid_timeout, uid_cancelled);
 	seq_printf(m, "v3_sizes=%llu legacy_sizes=%llu preread_ok=%llu preread_failed=%llu pte_failed=%llu pte_missed=%llu\n",
 		   size_v3, size_legacy, preread_ok, preread_failed, pte_failed, pte_missed);
 	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
@@ -1784,6 +1945,7 @@ static void __exit iorap2_exit(void)
 	unregister_trace_android_vh_filemap_map_pages(iorap2_map, NULL);
 	unregister_trace_android_vh_filemap_read(iorap2_read, NULL);
 	tracepoint_synchronize_unregister();
+	cancel_delayed_work_sync(&uid_work);
 	cancel_delayed_work_sync(&compiler_work);
 #ifndef MODULE
 	cancel_delayed_work_sync(&hot_sweep_work);
