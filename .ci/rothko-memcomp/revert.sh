@@ -17,10 +17,13 @@ if [ -e "$BK/platform-version" ]; then
 	case "$(cat "$BK/platform-version")" in
 		0014) ;;
 		0015) patches+=("$HERE/patches/0015-task-turbo-waiter-guards.patch") ;;
+		0017) patches+=("$HERE/patches/0015-task-turbo-waiter-guards.patch"
+		                "$HERE/patches/0016-kg6-ack-linux-optimizations.patch"
+		                "$HERE/patches/0017-rothko-iorap-touch-trim.patch") ;;
 		*) echo "Unknown platform version" >&2; exit 1 ;;
 	esac
-	git -C "$K" apply -R --check "${patches[@]}"
-	git -C "$K" apply -R "${patches[@]}"
+	cat "${patches[@]}" | git -C "$K" apply -R --check
+	cat "${patches[@]}" | git -C "$K" apply -R
 	rm -f "$BK/platform-version"
 fi
 

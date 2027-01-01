@@ -1,0 +1,793 @@
+Subject: [PATCH] rothko: integrate eight KG6 optimization groups after 0015
+
+Sources in order (torvalds/linux, adapted for KG6):
+8d596d8b81ef56bf61538d6b4761a7b0d6138280  01-cow-lru/01-8d596d8b81ef.patch
+9909b088b1f0b913aa318605544a38bbd25e9abf  02-zsmalloc/01-9909b088b1f0.patch
+59e88952a82706bb330063353964d8a2525c3428  02-zsmalloc/02-59e88952a827.patch
+7ef28e8b81426375ddec0f1c1459767cc9b2df2c  02-zsmalloc/03-7ef28e8b8142.patch
+0abea609f37e984647f9a2af95eb6256c3227b7a  02-zsmalloc/04-0abea609f37e.patch
+b0bc1c75f304099347cfc0cc880b556966b54138  03-psi/01-b0bc1c75f304.patch
+e1c345582c979ed44f881dec0b3137d862097c6b  04-page-cache/01-e1c345582c97.patch
+32cd1afeca96076bf2408c61f552d98e3de94884  04-page-cache/02-32cd1afeca96.patch
+d305927765cf6025bc11db9d96c06ea663230ddd  05-nohz-deferment/01-d305927765cf.patch
+75990fb534e858ac61ae7651c4695e0905a04443  06-irq-entry/01-75990fb534e8.patch
+161ce1e692d01ddec0522f24a29535ac59a3afaf  07-open/01-161ce1e692d0.patch
+abe440b3770fce8eb8ee92a563dfb55a7b9a1c0e  08-idle-cpu/01-abe440b3770f.patch
+c9ce69fc43bd07dbed9d23a504e56f84604ecf42  08-idle-cpu/02-c9ce69fc43bd.patch
+
+diff --git a/fs/internal.h b/fs/internal.h
+index 9b2b4d11688023a5210cee8d128c4c77e1b74710..d78a617c3863a69e5464d4492dddacb7c0b96b66 100644
+--- a/fs/internal.h
++++ b/fs/internal.h
+@@ -199,6 +199,7 @@ int do_fchownat(int dfd, const char __user *filename, uid_t user, gid_t group,
+ 		int flag);
+ int chown_common(const struct path *path, uid_t user, gid_t group);
+ extern int vfs_open(const struct path *, struct file *);
++int vfs_open_consume(struct path *, struct file *);
+ 
+ /*
+  * inode.c
+diff --git a/fs/namei.c b/fs/namei.c
+index f710e890d297b6b73d929d10243e828e22e73ca3..47c7213f38b6db0e44b093064ac6fdd13f2fec8b 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -3930,6 +3930,7 @@ finish_lookup:
+ static int do_open(struct nameidata *nd,
+ 		   struct file *file, const struct open_flags *op)
+ {
++	struct vfsmount *mnt;
+ 	struct mnt_idmap *idmap;
+ 	int open_flag = op->open_flag;
+ 	bool do_truncate;
+@@ -3967,11 +3968,17 @@ static int do_open(struct nameidata *nd,
+ 		error = mnt_want_write(nd->path.mnt);
+ 		if (error)
+ 			return error;
++		/*
++		 * A dedicated reference is needed because after the call to
++		 * vfs_open_consume() we no longer own the reference in nd->path.mnt
++		 * while we need to undo write acess below.
++		 */
++		mnt = mntget(nd->path.mnt);
+ 		do_truncate = true;
+ 	}
+ 	error = may_open(idmap, &nd->path, acc_mode, open_flag);
+ 	if (!error && !(file->f_mode & FMODE_OPENED))
+-		error = vfs_open(&nd->path, file);
++		error = vfs_open_consume(&nd->path, file);
+ 	if (!error)
+ 		error = security_file_post_open(file, op->acc_mode);
+ 	if (!error && do_truncate)
+@@ -3980,8 +3987,10 @@ static int do_open(struct nameidata *nd,
+ 		WARN_ON(1);
+ 		error = -EINVAL;
+ 	}
+-	if (do_truncate)
+-		mnt_drop_write(nd->path.mnt);
++	if (do_truncate) {
++		mnt_drop_write(mnt);
++		mntput(mnt);
++	}
+ 	return error;
+ }
+ 
+diff --git a/fs/open.c b/fs/open.c
+index 0ba0bd4b887139cec97643a9164a6fa827835793..35c7bee390c61ed769c26a240777e11bf441b310 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -901,6 +901,11 @@ cleanup_inode:
+ 	return error;
+ }
+ 
++/*
++ * Populate struct file
++ *
++ * NOTE: it assumes f_path is populated and consumes the caller's reference.
++ */
+ static int do_dentry_open(struct file *f,
+ 			  int (*open)(struct inode *, struct file *))
+ {
+@@ -908,7 +913,6 @@ static int do_dentry_open(struct file *f,
+ 	struct inode *inode = f->f_path.dentry->d_inode;
+ 	int error;
+ 
+-	path_get(&f->f_path);
+ 	f->f_inode = inode;
+ 	f->f_mapping = inode->i_mapping;
+ 	f->f_wb_err = filemap_sample_wb_err(f->f_mapping);
+@@ -1053,6 +1057,7 @@ int finish_open(struct file *file, struct dentry *dentry,
+ 	BUG_ON(file->f_mode & FMODE_OPENED); /* once it's opened, it's opened */
+ 
+ 	file->__f_path.dentry = dentry;
++	path_get(&file->f_path);
+ 	return do_dentry_open(file, open);
+ }
+ EXPORT_SYMBOL(finish_open);
+@@ -1096,6 +1101,7 @@ int vfs_open(const struct path *path, struct file *file)
+ 	int ret;
+ 
+ 	file->__f_path = *path;
++	path_get(&file->f_path);
+ 	ret = do_dentry_open(file, NULL);
+ 	if (!ret) {
+ 		/*
+@@ -1108,6 +1114,25 @@ int vfs_open(const struct path *path, struct file *file)
+ 	return ret;
+ }
+ 
++/**
++ * vfs_open_consume - open the file at the given path and consume the reference
++ * @path: path to open
++ * @file: newly allocated file with f_flag initialized
++ */
++int vfs_open_consume(struct path *path, struct file *file)
++{
++	int ret;
++
++	file->__f_path = *path;
++	path->mnt = NULL;
++	path->dentry = NULL;
++	ret = do_dentry_open(file, NULL);
++	if (!ret) {
++		fsnotify_open(file);
++	}
++	return ret;
++}
++
+ struct file *dentry_open(const struct path *path, int flags,
+ 			 const struct cred *cred)
+ {
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index bae3356df2c97da926e2d3e77ca22cfc976fda95..950b9b6cc7ff38895bb281e8c79b2a67fbf052e5 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -24,6 +24,7 @@
+ #include <linux/mmap_lock.h>
+ #include <linux/hugetlb_inline.h>
+ #include <linux/jiffies.h>
++#include <linux/math.h>
+ #include <linux/mm_api.h>
+ #include <linux/highmem.h>
+ #include <linux/spinlock_api.h>
+@@ -7732,8 +7733,8 @@ static int
+ sched_balance_find_dst_group_cpu(struct sched_group *group, struct task_struct *p, int this_cpu)
+ {
+ 	unsigned long load, min_load = ULONG_MAX;
+-	unsigned int min_exit_latency = UINT_MAX;
+-	u64 latest_idle_timestamp = 0;
++	u64 min_exit_latency = U64_MAX;
++	unsigned int nr_candidates = 0;
+ 	int least_loaded_cpu = this_cpu;
+ 	int shallowest_idle_cpu = -1;
+ 	int i;
+@@ -7754,24 +7755,16 @@ sched_balance_find_dst_group_cpu(struct sched_group *group, struct task_struct *
+ 
+ 		if (available_idle_cpu(i)) {
+ 			struct cpuidle_state *idle = idle_get_state(rq);
+-			if (idle && idle->exit_latency < min_exit_latency) {
+-				/*
+-				 * We give priority to a CPU whose idle state
+-				 * has the smallest exit latency irrespective
+-				 * of any idle timestamp.
+-				 */
+-				min_exit_latency = idle->exit_latency;
+-				latest_idle_timestamp = rq->idle_stamp;
+-				shallowest_idle_cpu = i;
+-			} else if ((!idle || idle->exit_latency == min_exit_latency) &&
+-				   rq->idle_stamp > latest_idle_timestamp) {
+-				/*
+-				 * If equal or no active idle state, then
+-				 * the most recently idled CPU might have
+-				 * a warmer cache.
+-				 */
+-				latest_idle_timestamp = rq->idle_stamp;
++			u64 exit_latency = idle ? idle->exit_latency : U64_MAX;
++
++			if (shallowest_idle_cpu == -1 || exit_latency < min_exit_latency) {
++				min_exit_latency = exit_latency;
+ 				shallowest_idle_cpu = i;
++				nr_candidates = 1;
++			} else if (exit_latency == min_exit_latency) {
++				nr_candidates++;
++				if (!reciprocal_scale(sched_rng(), nr_candidates))
++					shallowest_idle_cpu = i;
+ 			}
+ 		} else if (shallowest_idle_cpu == -1) {
+ 			load = cpu_load(cpu_rq(i));
+diff --git a/kernel/sched/psi.c b/kernel/sched/psi.c
+index d0bed6d2303fa864e425143613f1a641c5392af8..cff46c9c46a9eb09015adfda2c00e44e59987b1f 100644
+--- a/kernel/sched/psi.c
++++ b/kernel/sched/psi.c
+@@ -1028,7 +1028,7 @@ void psi_account_irqtime(struct rq *rq, struct task_struct *curr, struct task_st
+ 
+ 	irq = irq_time_read(cpu);
+ 	delta = (s64)(irq - rq->psi_irq_time);
+-	if (delta < 0)
++	if (delta <= 0)
+ 		return;
+ 	rq->psi_irq_time = irq;
+ 
+diff --git a/kernel/time/tick-sched.c b/kernel/time/tick-sched.c
+index bdaf83ee79a05ae9e0febf8fbe4b558d824a5c00..3dd15f02dc1587c379247f3021505ad778870e41 100644
+--- a/kernel/time/tick-sched.c
++++ b/kernel/time/tick-sched.c
+@@ -730,14 +730,11 @@ bool tick_nohz_tick_stopped_cpu(int cpu)
+  */
+ static void tick_nohz_update_jiffies(ktime_t now)
+ {
+-	unsigned long flags;
++	/* Reached only from irq_enter_rcu(), i.e. hard interrupt entry. */
++	lockdep_assert_irqs_disabled();
+ 
+ 	__this_cpu_write(tick_cpu_sched.idle_waketime, now);
+-
+-	local_irq_save(flags);
+ 	tick_do_update_jiffies64(now);
+-	local_irq_restore(flags);
+-
+ 	touch_softlockup_watchdog_sched();
+ }
+ 
+@@ -912,7 +909,7 @@ u64 get_jiffies_update(unsigned long *basej)
+  */
+ static ktime_t tick_nohz_next_event(struct tick_sched *ts, int cpu)
+ {
+-	u64 basemono, next_tick, delta, expires;
++	u64 basemono, next_tick, expires;
+ 	unsigned long basejiff;
+ 	int tick_cpu;
+ 
+@@ -953,8 +950,7 @@ static ktime_t tick_nohz_next_event(struct tick_sched *ts, int cpu)
+ 	 * If the tick is due in the next period, keep it ticking or
+ 	 * force prod the timer.
+ 	 */
+-	delta = next_tick - basemono;
+-	if (delta <= (u64)TICK_NSEC) {
++	if (next_tick - basemono <= (u64)TICK_NSEC) {
+ 		/*
+ 		 * We've not stopped the tick yet, and there's a timer in the
+ 		 * next period, so no point in stopping it either, bail.
+@@ -970,17 +966,19 @@ static ktime_t tick_nohz_next_event(struct tick_sched *ts, int cpu)
+ 	 * the sleep time to the timekeeping 'max_deferment' value.
+ 	 * Otherwise we can sleep as long as we want.
+ 	 */
+-	delta = timekeeping_max_deferment();
+ 	tick_cpu = READ_ONCE(tick_do_timer_cpu);
+ 	if (tick_cpu != cpu &&
+-	    (tick_cpu != TICK_DO_TIMER_NONE || !tick_sched_flag_test(ts, TS_FLAG_DO_TIMER_LAST)))
+-		delta = KTIME_MAX;
+-
+-	/* Calculate the next expiry time */
+-	if (delta < (KTIME_MAX - basemono))
+-		expires = basemono + delta;
+-	else
++	    (tick_cpu != TICK_DO_TIMER_NONE || !tick_sched_flag_test(ts, TS_FLAG_DO_TIMER_LAST))) {
+ 		expires = KTIME_MAX;
++	} else {
++		expires = timekeeping_max_deferment();
++
++		/* Calculate the next expiry time */
++		if (expires < (KTIME_MAX - basemono))
++			expires += basemono;
++		else
++			expires = KTIME_MAX;
++	}
+ 
+ 	ts->timer_expires = min_t(u64, expires, next_tick);
+ 
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 5146a44480da4cdec4904f9742680c63ded1ba48..30b38bf050c654e5cf78e0fd4bbc4df4a2b61abb 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -2343,10 +2343,11 @@ unsigned filemap_get_folios_contig(struct address_space *mapping,
+ 	unsigned long nr;
+ 	struct folio *folio;
+ 
+-	rcu_read_lock();
++	if (*start > end)
++		return 0;
+ 
+-	for (folio = xas_load(&xas); folio && xas.xa_index <= end;
+-			folio = xas_next(&xas)) {
++	rcu_read_lock();
++	for (folio = xas_load(&xas); folio; folio = xas_next(&xas)) {
+ 		if (xas_retry(&xas, folio))
+ 			continue;
+ 		/*
+@@ -2354,11 +2355,11 @@ unsigned filemap_get_folios_contig(struct address_space *mapping,
+ 		 * No current caller is looking for DAX entries.
+ 		 */
+ 		if (xa_is_value(folio))
+-			goto update_start;
++			break;
+ 
+ 		/* If we landed in the middle of a THP, continue at its end. */
+ 		if (xa_is_sibling(folio))
+-			goto update_start;
++			break;
+ 
+ 		if (!folio_try_get(folio))
+ 			goto retry;
+@@ -2366,30 +2367,27 @@ unsigned filemap_get_folios_contig(struct address_space *mapping,
+ 		if (unlikely(folio != xas_reload(&xas)))
+ 			goto put_folio;
+ 
+-		if (!folio_batch_add(fbatch, folio)) {
+-			nr = folio_nr_pages(folio);
+-			*start = folio->index + nr;
+-			goto out;
+-		}
++		if (!folio_batch_add(fbatch, folio))
++			break;
++
+ 		xas_advance(&xas, folio_next_index(folio) - 1);
++		if (xas.xa_index >= end)
++			break;
+ 		continue;
++
+ put_folio:
+ 		folio_put(folio);
+-
+ retry:
+ 		xas_reset(&xas);
+ 	}
++	rcu_read_unlock();
+ 
+-update_start:
+ 	nr = folio_batch_count(fbatch);
+-
+ 	if (nr) {
+ 		folio = fbatch->folios[nr - 1];
+ 		*start = folio_next_index(folio);
+ 	}
+-out:
+-	rcu_read_unlock();
+-	return folio_batch_count(fbatch);
++	return nr;
+ }
+ EXPORT_SYMBOL(filemap_get_folios_contig);
+ 
+@@ -2485,11 +2483,14 @@ static void filemap_get_read_batch(struct address_space *mapping,
+ 	XA_STATE(xas, &mapping->i_pages, index);
+ 	struct folio *folio;
+ 
++	if (index > max)
++		return;
++
+ 	rcu_read_lock();
+ 	for (folio = xas_load(&xas); folio; folio = xas_next(&xas)) {
+ 		if (xas_retry(&xas, folio))
+ 			continue;
+-		if (xas.xa_index > max || xa_is_value(folio))
++		if (xa_is_value(folio))
+ 			break;
+ 		if (xa_is_sibling(folio))
+ 			break;
+@@ -2506,6 +2507,8 @@ static void filemap_get_read_batch(struct address_space *mapping,
+ 		if (folio_test_readahead(folio))
+ 			break;
+ 		xas_advance(&xas, folio_next_index(folio) - 1);
++		if (xas.xa_index >= max)
++			break;
+ 		continue;
+ put_folio:
+ 		folio_put(folio);
+diff --git a/mm/memory.c b/mm/memory.c
+index f4d6ea2429c8cc985b9751ba4ac60a5e3915161a..90b0b812dd17b90e1b95326c2ae7629327222f83 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -4107,6 +4107,9 @@ static bool __wp_can_reuse_large_anon_folio(struct folio *folio,
+ static bool wp_can_reuse_anon_folio(struct folio *folio,
+ 				    struct vm_area_struct *vma)
+ {
++	const bool maybe_in_lru_cache = !folio_test_lru(folio);
++	const bool in_swapcache = folio_test_swapcache(folio);
++
+ 	if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) && folio_test_large(folio))
+ 		return __wp_can_reuse_large_anon_folio(folio, vma);
+ 
+@@ -4117,15 +4120,16 @@ static bool wp_can_reuse_anon_folio(struct folio *folio,
+ 	 *
+ 	 * KSM doesn't necessarily raise the folio refcount.
+ 	 */
+-	if (folio_test_ksm(folio) || folio_ref_count(folio) > 3)
++	if (folio_test_ksm(folio) ||
++	    folio_ref_count(folio) > 1 + maybe_in_lru_cache + in_swapcache)
+ 		return false;
+-	if (!folio_test_lru(folio))
++	if (maybe_in_lru_cache)
+ 		/*
+ 		 * We cannot easily detect+handle references from
+ 		 * remote LRU caches or references to LRU folios.
+ 		 */
+ 		lru_add_drain();
+-	if (folio_ref_count(folio) > 1 + folio_test_swapcache(folio))
++	if (folio_ref_count(folio) > 1 + in_swapcache)
+ 		return false;
+ 	if (!folio_trylock(folio))
+ 		return false;
+diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
+index 38de8e63116b02a949f08b7c0d79404d45980c6b..547de6295aa7728f560a6ae2e3d6b4fc0e7125fd 100644
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -21,6 +21,10 @@
+  *	pool->lock
+  *	class->lock
+  *	zspage->lock
++ *
++ * When ZS_OBJ_CLASS_BITS > 0, zs_free() skips pool->lock; it picks
++ * the size_class from obj's encoded class_idx and serializes against
++ * page migration via class->lock.
+  */
+ 
+ #include <linux/module.h>
+@@ -68,8 +72,8 @@
+ #define MAX_POSSIBLE_PHYSMEM_BITS MAX_PHYSMEM_BITS
+ #else
+ /*
+- * If this definition of MAX_PHYSMEM_BITS is used, OBJ_INDEX_BITS will just
+- * be PAGE_SHIFT
++ * If this definition of MAX_PHYSMEM_BITS is used, ZS_OBJ_PFN_SHIFT will
++ * just be PAGE_SHIFT
+  */
+ #define MAX_POSSIBLE_PHYSMEM_BITS BITS_PER_LONG
+ #endif
+@@ -89,8 +93,23 @@
+ #define OBJ_TAG_BITS	1
+ #define OBJ_TAG_MASK	OBJ_ALLOCATED_TAG
+ 
+-#define OBJ_INDEX_BITS	(BITS_PER_LONG - _PFN_BITS)
+-#define OBJ_INDEX_MASK	((_AC(1, UL) << OBJ_INDEX_BITS) - 1)
++/*
++ * obj is encoded as [PFN | class_idx | obj_idx] within an unsigned long:
++ *
++ *   |<-- _PFN_BITS -->|<-- ZS_OBJ_CLASS_BITS -->|<-- ZS_OBJ_IDX_BITS -->|
++ *   +-----------------+-------------------------+-----------------------+
++ *   |       PFN       |        class_idx        |        obj_idx        |
++ *   +-----------------+-------------------------+-----------------------+
++ *  MSB                ^                                                LSB
++ *                     |
++ *                     +-- ZS_OBJ_PFN_SHIFT
++ *
++ * Encoding class_idx into obj lets zs_free() locate the size_class
++ * without holding pool->lock; class_idx is invariant across page
++ * migration (only PFN changes), so a lockless read of the obj value
++ * always yields a valid class_idx.
++ */
++#define ZS_OBJ_PFN_SHIFT	(BITS_PER_LONG - _PFN_BITS)
+ 
+ #define HUGE_BITS	1
+ #define FULLNESS_BITS	4
+@@ -99,9 +118,61 @@
+ 
+ #define ZS_MAX_PAGES_PER_ZSPAGE	(_AC(CONFIG_ZSMALLOC_CHAIN_SIZE, UL))
+ 
++/*
++ * Bits to index a page within a zspage = ceil(log2(ZS_MAX_PAGES_PER_ZSPAGE)).
++ * Computed at preprocessor time, for use in #if below.  Kconfig
++ * restricts ZSMALLOC_CHAIN_SIZE to [4, 16].
++ */
++#if ZS_MAX_PAGES_PER_ZSPAGE <= 4
++#define ZS_PAGES_PER_ZSPAGE_BITS	2
++#elif ZS_MAX_PAGES_PER_ZSPAGE <= 8
++#define ZS_PAGES_PER_ZSPAGE_BITS	3
++#elif ZS_MAX_PAGES_PER_ZSPAGE <= 16
++#define ZS_PAGES_PER_ZSPAGE_BITS	4
++#else
++#error "ZSMALLOC_CHAIN_SIZE out of expected range [4,16]"
++#endif
++
++/*
++ * Bits to index an object within a single PAGE_SIZE at the smallest
++ * possible object size: log2(PAGE_SIZE / 32) = PAGE_SHIFT - 5.
++ * 32 is the hard floor of ZS_MIN_ALLOC_SIZE.
++ */
++#define ZS_OBJS_PER_PAGE_BITS	(PAGE_SHIFT - 5)
++
++/*
++ * Bits to index any object in the densest possible zspage.  Below this,
++ * ZS_MIN_ALLOC_SIZE is auto-raised by the MAX(32, ...) formula -- still
++ * correct, but objects are coarser.
++ */
++#define ZS_OBJS_PER_ZSPAGE_BITS \
++	(ZS_PAGES_PER_ZSPAGE_BITS + ZS_OBJS_PER_PAGE_BITS)
++
++/*
++ * Encode class_idx only when obj has spare bits; otherwise
++ * ZS_OBJ_CLASS_BITS folds to 0 (32-bit, or 64-bit UML/fallback).
++ */
++#if BITS_PER_LONG >= 64 && \
++	ZS_OBJ_PFN_SHIFT >= (CLASS_BITS + 1) + ZS_OBJS_PER_ZSPAGE_BITS
++#define ZS_OBJ_CLASS_BITS	(CLASS_BITS + 1)
++#else
++#define ZS_OBJ_CLASS_BITS	0
++#endif
++#define ZS_OBJ_CLASS_MASK	((_AC(1, UL) << ZS_OBJ_CLASS_BITS) - 1)
++
++#define ZS_OBJ_IDX_BITS		(ZS_OBJ_PFN_SHIFT - ZS_OBJ_CLASS_BITS)
++#define ZS_OBJ_IDX_MASK		((_AC(1, UL) << ZS_OBJ_IDX_BITS) - 1)
++
++/*
++ * Belt-and-suspenders: the #if above already guarantees this when
++ * class_idx is enabled.  Catches future tweaks that bypass it.
++ */
++static_assert(ZS_OBJ_IDX_BITS >= ZS_PAGES_PER_ZSPAGE_BITS,
++	      "zsmalloc: ZS_MIN_ALLOC_SIZE would exceed ZS_MAX_ALLOC_SIZE");
++
+ /* ZS_MIN_ALLOC_SIZE must be multiple of ZS_ALIGN */
+ #define ZS_MIN_ALLOC_SIZE \
+-	MAX(32, (ZS_MAX_PAGES_PER_ZSPAGE << PAGE_SHIFT >> OBJ_INDEX_BITS))
++	MAX(32, (ZS_MAX_PAGES_PER_ZSPAGE << PAGE_SHIFT >> ZS_OBJ_IDX_BITS))
+ /* each chunk includes extra space to keep handle */
+ #define ZS_MAX_ALLOC_SIZE	PAGE_SIZE
+ 
+@@ -428,10 +499,13 @@ static void cache_free_zspage(struct zs_pool *pool, struct zspage *zspage)
+ 	kmem_cache_free(pool->zspage_cachep, zspage);
+ }
+ 
+-/* class->lock(which owns the handle) synchronizes races */
++/*
++ * Pairs with READ_ONCE() in handle_to_obj(): zs_free() may read the
++ * handle locklessly, so prevent store tearing here.
++ */
+ static void record_obj(unsigned long handle, unsigned long obj)
+ {
+-	*(unsigned long *)handle = obj;
++	WRITE_ONCE(*(unsigned long *)handle, obj);
+ }
+ 
+ static inline bool __maybe_unused is_first_zpdesc(struct zpdesc *zpdesc)
+@@ -758,33 +832,36 @@ static struct zpdesc *get_next_zpdesc(struct zpdesc *zpdesc)
+ static void obj_to_location(unsigned long obj, struct zpdesc **zpdesc,
+ 				unsigned int *obj_idx)
+ {
+-	*zpdesc = pfn_zpdesc(obj >> OBJ_INDEX_BITS);
+-	*obj_idx = (obj & OBJ_INDEX_MASK);
++	*zpdesc = pfn_zpdesc(obj >> ZS_OBJ_PFN_SHIFT);
++	*obj_idx = (obj & ZS_OBJ_IDX_MASK);
+ }
+ 
+ static void obj_to_zpdesc(unsigned long obj, struct zpdesc **zpdesc)
+ {
+-	*zpdesc = pfn_zpdesc(obj >> OBJ_INDEX_BITS);
++	*zpdesc = pfn_zpdesc(obj >> ZS_OBJ_PFN_SHIFT);
+ }
+ 
+ /**
+- * location_to_obj - get obj value encoded from (<zpdesc>, <obj_idx>)
++ * location_to_obj - encode (<zpdesc>, <obj_idx>, <class_idx>) into obj value
+  * @zpdesc: zpdesc object resides in zspage
+  * @obj_idx: object index
++ * @class_idx: size class index; ignored when ZS_OBJ_CLASS_BITS == 0
+  */
+-static unsigned long location_to_obj(struct zpdesc *zpdesc, unsigned int obj_idx)
++static unsigned long location_to_obj(struct zpdesc *zpdesc, unsigned int obj_idx,
++				     unsigned int class_idx)
+ {
+ 	unsigned long obj;
+ 
+-	obj = zpdesc_pfn(zpdesc) << OBJ_INDEX_BITS;
+-	obj |= obj_idx & OBJ_INDEX_MASK;
++	obj  = zpdesc_pfn(zpdesc) << ZS_OBJ_PFN_SHIFT;
++	obj |= (unsigned long)(class_idx & ZS_OBJ_CLASS_MASK) << ZS_OBJ_IDX_BITS;
++	obj |= obj_idx & ZS_OBJ_IDX_MASK;
+ 
+ 	return obj;
+ }
+ 
+ static unsigned long handle_to_obj(unsigned long handle)
+ {
+-	return *(unsigned long *)handle;
++	return READ_ONCE(*(unsigned long *)handle);
+ }
+ 
+ static inline bool obj_allocated(struct zpdesc *zpdesc, void *obj,
+@@ -838,13 +915,26 @@ unlock:
+ 	return 0;
+ }
+ 
+-static void __free_zspage(struct zs_pool *pool, struct size_class *class,
+-				struct zspage *zspage)
++/*
++ * Three free helpers, kept apart here:
++ *
++ * __free_zspage_lockless(): bare core; walks zpdescs and returns pages
++ *   to the buddy allocator.  Caller owns all zpdesc locks and has
++ *   removed the zspage from its class list.  Used by zs_free() outside
++ *   class->lock so the buddy-side work does not stall the class.
++ *
++ * __free_zspage(): __free_zspage_lockless() + per-class accounting,
++ *   under class->lock.  Used by async_free_zspage(), the worker for
++ *   zspages whose trylock_zspage() failed.
++ *
++ * free_zspage(): full wrapper - trylock zpdescs, remove from class
++ *   list, call __free_zspage(); kicks deferred free on contention.
++ *   Used by compaction.
++ */
++static inline void __free_zspage_lockless(struct zs_pool *pool, struct zspage *zspage)
+ {
+ 	struct zpdesc *zpdesc, *next;
+ 
+-	assert_spin_locked(&class->lock);
+-
+ 	VM_BUG_ON(get_zspage_inuse(zspage));
+ 	VM_BUG_ON(zspage->fullness != ZS_INUSE_RATIO_0);
+ 
+@@ -860,7 +950,13 @@ static void __free_zspage(struct zs_pool *pool, struct size_class *class,
+ 	} while (zpdesc != NULL);
+ 
+ 	cache_free_zspage(pool, zspage);
++}
+ 
++static void __free_zspage(struct zs_pool *pool, struct size_class *class,
++			  struct zspage *zspage)
++{
++	assert_spin_locked(&class->lock);
++	__free_zspage_lockless(pool, zspage);
+ 	class_stat_sub(class, ZS_OBJS_ALLOCATED, class->objs_per_zspage);
+ 	atomic_long_sub(class->pages_per_zspage, &pool->pages_allocated);
+ }
+@@ -1312,7 +1408,7 @@ static unsigned long obj_malloc(struct zs_pool *pool,
+ 	kunmap_local(vaddr);
+ 	mod_zspage_inuse(zspage, 1);
+ 
+-	obj = location_to_obj(m_zpdesc, obj);
++	obj = location_to_obj(m_zpdesc, obj, zspage->class);
+ 	record_obj(handle, obj);
+ 
+ 	return obj;
+@@ -1415,37 +1511,97 @@ static void obj_free(int class_size, unsigned long obj)
+ 	mod_zspage_inuse(zspage, -1);
+ }
+ 
++#if (ZS_OBJ_CLASS_BITS > 0) || defined(CONFIG_COMPACTION)
++/* Folds to 0 when ZS_OBJ_CLASS_BITS == 0; no ifdef needed at callers. */
++static unsigned int obj_to_class_idx(unsigned long obj)
++{
++	return (obj >> ZS_OBJ_IDX_BITS) & ZS_OBJ_CLASS_MASK;
++}
++#endif
++
++/*
++ * Resolve @handle to its zspage / size_class and acquire class->lock.
++ *
++ * When class_idx is encoded in obj (ZS_OBJ_CLASS_BITS > 0), it is
++ * invariant under page migration, so the handle can be read locklessly
++ * to pick the size_class.  Once class->lock is held migration is
++ * blocked and the handle is re-read to obtain a stable PFN.
++ *
++ * Otherwise (32-bit, or 64-bit fallback paths like UML where the
++ * encoding is disabled), fall back to pool->lock for the lookup.
++ */
++#if ZS_OBJ_CLASS_BITS > 0
++static inline void obj_class_get_and_lock(struct zs_pool *pool, unsigned long handle,
++					 unsigned long *objp, struct zspage **zspagep,
++					 struct size_class **classp)
++	__acquires(&(*classp)->lock)
++{
++	struct zpdesc *f_zpdesc;
++	unsigned long obj;
++
++	obj = handle_to_obj(handle);
++	*classp = pool->size_class[obj_to_class_idx(obj)];
++	spin_lock(&(*classp)->lock);
++	/* Re-read under class->lock: PFN is now stable vs migration. */
++	obj = handle_to_obj(handle);
++	obj_to_zpdesc(obj, &f_zpdesc);
++	*zspagep = get_zspage(f_zpdesc);
++	*objp = obj;
++}
++#else
++static inline void obj_class_get_and_lock(struct zs_pool *pool, unsigned long handle,
++					 unsigned long *objp, struct zspage **zspagep,
++					 struct size_class **classp)
++	__acquires(&(*classp)->lock)
++{
++	struct zpdesc *f_zpdesc;
++	unsigned long obj;
++
++	read_lock(&pool->lock);
++	obj = handle_to_obj(handle);
++	obj_to_zpdesc(obj, &f_zpdesc);
++	*zspagep = get_zspage(f_zpdesc);
++	*classp = zspage_class(pool, *zspagep);
++	spin_lock(&(*classp)->lock);
++	read_unlock(&pool->lock);
++	*objp = obj;
++}
++#endif
++
+ void zs_free(struct zs_pool *pool, unsigned long handle)
+ {
+ 	struct zspage *zspage;
+-	struct zpdesc *f_zpdesc;
+ 	unsigned long obj;
+ 	struct size_class *class;
+ 	int fullness;
++	struct zspage *zspage_to_free = NULL;
+ 
+ 	if (IS_ERR_OR_NULL((void *)handle))
+ 		return;
+ 
+-	/*
+-	 * The pool->lock protects the race with zpage's migration
+-	 * so it's safe to get the page from handle.
+-	 */
+-	read_lock(&pool->lock);
+-	obj = handle_to_obj(handle);
+-	obj_to_zpdesc(obj, &f_zpdesc);
+-	zspage = get_zspage(f_zpdesc);
+-	class = zspage_class(pool, zspage);
+-	spin_lock(&class->lock);
+-	read_unlock(&pool->lock);
++	obj_class_get_and_lock(pool, handle, &obj, &zspage, &class);
+ 
+ 	class_stat_sub(class, ZS_OBJS_INUSE, 1);
+ 	obj_free(class->size, obj);
+ 
+ 	fullness = fix_fullness_group(class, zspage);
+-	if (fullness == ZS_INUSE_RATIO_0)
+-		free_zspage(pool, class, zspage);
++	if (fullness == ZS_INUSE_RATIO_0) {
++		if (trylock_zspage(zspage)) {
++			remove_zspage(class, zspage);
++			class_stat_sub(class, ZS_OBJS_ALLOCATED,
++				       class->objs_per_zspage);
++			zspage_to_free = zspage;
++		} else {
++			kick_deferred_free(pool);
++		}
++	}
+ 
+ 	spin_unlock(&class->lock);
++
++	if (zspage_to_free) {
++		__free_zspage_lockless(pool, zspage_to_free);
++		atomic_long_sub(class->pages_per_zspage, &pool->pages_allocated);
++	}
+ 	cache_free_handle(pool, handle);
+ }
+ EXPORT_SYMBOL_GPL(zs_free);
+@@ -1678,9 +1834,6 @@ static void lock_zspage(struct zspage *zspage)
+ 	}
+ 	zspage_read_unlock(zspage);
+ }
+-#endif /* CONFIG_COMPACTION */
+-
+-#ifdef CONFIG_COMPACTION
+ 
+ static void replace_sub_page(struct size_class *class, struct zspage *zspage,
+ 				struct zpdesc *newzpdesc, struct zpdesc *oldzpdesc)
+@@ -1747,8 +1900,8 @@ static int zs_page_migrate(struct page *newpage, struct page *page,
+ 	pool = zspage->pool;
+ 
+ 	/*
+-	 * The pool migrate_lock protects the race between zpage migration
+-	 * and zs_free.
++	 * The pool migrate_lock protects against races between zpage migration
++	 * and zs_free(), but only when ZS_OBJ_CLASS_BITS does not apply.
+ 	 */
+ 	write_lock(&pool->lock);
+ 	class = zspage_class(pool, zspage);
+@@ -1784,7 +1937,8 @@ static int zs_page_migrate(struct page *newpage, struct page *page,
+ 
+ 			old_obj = handle_to_obj(handle);
+ 			obj_to_location(old_obj, &dummy, &obj_idx);
+-			new_obj = (unsigned long)location_to_obj(newzpdesc, obj_idx);
++			new_obj = location_to_obj(newzpdesc, obj_idx,
++						  obj_to_class_idx(old_obj));
+ 			record_obj(handle, new_obj);
+ 		}
+ 	}
+@@ -1914,8 +2068,9 @@ static unsigned long __zs_compact(struct zs_pool *pool,
+ 	unsigned long pages_freed = 0;
+ 
+ 	/*
+-	 * protect the race between zpage migration and zs_free
+-	 * as well as zpage allocation/free
++	 * Protect against races between zpage migration and zs_free()
++	 * (only when ZS_OBJ_CLASS_BITS does not apply), as well as
++	 * zpage allocation and free.
+ 	 */
+ 	write_lock(&pool->lock);
+ 	spin_lock(&class->lock);

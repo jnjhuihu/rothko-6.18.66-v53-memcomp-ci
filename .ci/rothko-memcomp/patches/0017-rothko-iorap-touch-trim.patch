@@ -1,0 +1,492 @@
+Subject: [PATCH] rothko: bind direct touch, resolve IORap TIDs and trim foreign platforms
+
+diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
+index 893727ebbcd683ac499b993f94eeabb0158793e6..a8b97c6bd3f34f6258b3eea33dc84dc38f6f6fc1 100644
+--- a/arch/arm64/configs/rothko_gki.fragment
++++ b/arch/arm64/configs/rothko_gki.fragment
+@@ -354,3 +354,35 @@ CONFIG_PTP_1588_CLOCK=y
+ 
+ # Match stock 6.1.162 EROFS LZMA compressed image support.
+ CONFIG_EROFS_FS_ZIP_LZMA=y
++
++# MT6989 only. Retain 8250/MT6577, MTU3, UFS and the THN31 NFC path.
++# CONFIG_ARCH_QCOM is not set
++# CONFIG_PCIE_QCOM is not set
++# CONFIG_QCOM_EBI2 is not set
++# CONFIG_QCOM_GENI_SE is not set
++# CONFIG_SERIAL_QCOM_GENI is not set
++# CONFIG_SERIAL_QCOM_GENI_CONSOLE is not set
++# CONFIG_USB_DWC3_QCOM is not set
++# CONFIG_GUNYAH is not set
++# CONFIG_GUNYAH_IRQFD is not set
++# CONFIG_GUNYAH_IOEVENTFD is not set
++# CONFIG_GUNYAH_QCOM_TRUSTED_VM is not set
++# CONFIG_ARCH_TEGRA is not set
++# CONFIG_ARCH_TEGRA_234_SOC is not set
++# CONFIG_TEGRA_BPMP is not set
++# CONFIG_TEGRA_HSP_MBOX is not set
++# CONFIG_SERIAL_TEGRA_TCU is not set
++# CONFIG_SERIAL_TEGRA_TCU_CONSOLE is not set
++# CONFIG_ARCH_HISI is not set
++# CONFIG_PCIE_KIRIN is not set
++# CONFIG_POWER_RESET_HISI is not set
++# CONFIG_SCSI_UFS_HISI is not set
++# CONFIG_HISI_THERMAL is not set
++# CONFIG_ARCH_SUNXI is not set
++# CONFIG_SERIAL_SAMSUNG is not set
++# CONFIG_SERIAL_SAMSUNG_CONSOLE is not set
++# CONFIG_SERIAL_SPRD is not set
++# CONFIG_SERIAL_SPRD_CONSOLE is not set
++# CONFIG_SERIAL_AMBA_PL011 is not set
++# CONFIG_SERIAL_AMBA_PL011_CONSOLE is not set
++# CONFIG_USB_DWC3 is not set
+diff --git a/drivers/misc/mediatek/performance/rothko_sched_ext/rothko_touch_boost.c b/drivers/misc/mediatek/performance/rothko_sched_ext/rothko_touch_boost.c
+index 2014de0067e51767252e3962b930c8b70012f668..a31792a068b309c198119340c6f90445d3643445 100644
+--- a/drivers/misc/mediatek/performance/rothko_sched_ext/rothko_touch_boost.c
++++ b/drivers/misc/mediatek/performance/rothko_sched_ext/rothko_touch_boost.c
+@@ -198,6 +198,10 @@ static struct tb_cluster tb_cl[TB_MAX_POLICIES];
+ static int policy_num;
+ 
+ static int enable = 1;
++static DEFINE_MUTEX(tb_request_lock);
++static atomic_t tb_inputs = ATOMIC_INIT(0);
++static atomic_t tb_expired = ATOMIC_INIT(0);
++static atomic64_t tb_qos_errors = ATOMIC64_INIT(0);
+ static int gas_for_ta_enabled;
+ static int gas_threshold_for_ta;
+ static int boost_ta = 1;
+@@ -471,35 +475,39 @@ static void tb_notify_touch_up_timeout(struct work_struct *work)
+ {
+ 	int i;
+ 
+-	for (i = 0; i < policy_num; i++)
+-		tb_update_min(i, 0);
+-
+-	touch_boost_on = 0;
+-	atomic64_inc(&tb_stat_boost_stop);
+-	tb_send_boost_cmd(0);
++	mutex_lock(&tb_request_lock);
++	/* A newer press may already have rearmed the timer. */
++	if (atomic_xchg(&tb_expired, 0) && touch_boost_on) {
++		for (i = 0; i < policy_num; i++)
++			tb_update_min(i, 0);
++		WRITE_ONCE(touch_boost_on, 0);
++		atomic64_inc(&tb_stat_boost_stop);
++		tb_send_boost_cmd(0);
++	}
++	mutex_unlock(&tb_request_lock);
+ }
+ 
+ static enum hrtimer_restart mt_touch_timeout(struct hrtimer *timer)
+ {
++	atomic_set(&tb_expired, 1);
+ 	if (tb_wq)
+ 		queue_work(tb_wq, &mt_touch_timeout_work);
+ 
+ 	return HRTIMER_NORESTART;
+ }
+ 
+-static void tb_enable_touch_boost_timer(void)
++static void tb_enable_touch_boost_timer(long long duration)
+ {
+ 	ktime_t ktime;
+ 
+-	if (boost_duration <= 0)
+-		return;
+-	ktime = ktime_set(0, (s64)boost_duration * 1000000LL);
++	ktime = ms_to_ktime(duration);
+ 	hrtimer_start(&hrt1, ktime, HRTIMER_MODE_REL);
+ }
+ 
+ static void tb_disable_touch_boost_timer(void)
+ {
+ 	hrtimer_cancel(&hrt1);
++	atomic_set(&tb_expired, 0);
+ }
+ 
+ static void tb_set_gas_threshold_for_ta(int val)
+@@ -530,6 +538,7 @@ static void tb_force_stop_touch_boost(void)
+ {
+ 	int i;
+ 
++	mutex_lock(&tb_request_lock);
+ 	tb_disable_touch_boost_timer();
+ 	for (i = 0; i < policy_num; i++)
+ 		tb_update_min(i, 0);
+@@ -537,6 +546,7 @@ static void tb_force_stop_touch_boost(void)
+ 	touch_boost_on = 0;
+ 	force_stop_boost = 0;
+ 	atomic64_inc(&tb_stat_boost_stop);
++	mutex_unlock(&tb_request_lock);
+ }
+ 
+ static void tb_notify_fpsgo_is_boost(int is_boosting)
+@@ -569,7 +579,11 @@ static void touch_boost_work(void)
+ {
+ 	int i, isact = 0;
+ 	int fpsgo_boosting;
++	long long duration;
++	bool requested = false;
+ 
++	if (!READ_ONCE(enable))
++		return;
+ 	fpsgo_boosting = tb_get_fpsgo_status();
+ 	if (!fpsgo_boosting)
+ 		tb_send_boost_cmd(0);
+@@ -590,19 +604,30 @@ static void touch_boost_work(void)
+ 		break;
+ 	}
+ 
++	mutex_lock(&tb_request_lock);
++	duration = READ_ONCE(boost_duration);
++	if (!READ_ONCE(enable) || duration <= 0)
++		goto out;
+ 	tb_disable_touch_boost_timer();
+-	tb_enable_touch_boost_timer();
+-
+-	for (i = 0; i < policy_num; i++) {
+-		int idx = boost_opp_cluster[i];
++	for (i = 0; i < min(policy_num, CLUSTER_MAX); i++) {
++		int idx = READ_ONCE(boost_opp_cluster[i]);
+ 
+-		if (idx >= 0 && idx < tb_cl[i].opp_cnt && tb_cl[i].min_added)
+-			tb_update_min(i, tb_cl[i].opp_khz[idx]);
++		if (idx < 0 || idx >= tb_cl[i].opp_cnt || !tb_cl[i].min_added)
++			continue;
++		if (tb_update_min(i, tb_cl[i].opp_khz[idx]) < 0)
++			atomic64_inc(&tb_qos_errors);
++		else
++			requested = true;
+ 	}
+-
+-	touch_boost_on = 1;
+-	atomic64_inc(&tb_stat_boost_start);
+-	tb_send_boost_cmd(1);
++	if (requested || touch_boost_on)
++		tb_enable_touch_boost_timer(min_t(long long, duration, 1000));
++	if (requested) {
++		WRITE_ONCE(touch_boost_on, 1);
++		atomic64_inc(&tb_stat_boost_start);
++		tb_send_boost_cmd(1);
++	}
++out:
++	mutex_unlock(&tb_request_lock);
+ }
+ 
+ static int ktchboost_thread(void *ptr)
+@@ -618,7 +643,8 @@ static int ktchboost_thread(void *ptr)
+ 			if (kthread_should_stop())
+ 				break;
+ 		}
+-		atomic_dec(&ktchboost.event);
++		if (atomic_dec_if_positive(&ktchboost.event) < 0)
++			continue;
+ 		event = READ_ONCE(ktchboost.touch_event);
+ 		pr_debug("touch_event=%d\n", event);
+ 		touch_boost_work();
+@@ -659,7 +685,7 @@ static void dbs_input_event(struct input_handle *handle, unsigned int type,
+ 			    unsigned int code, int value)
+ {
+ 	atomic64_inc(&tb_stat_input_events);
+-	if (!enable)
++	if (!READ_ONCE(enable))
+ 		return;
+ 	if (type != EV_KEY || code != BTN_TOUCH)
+ 		return;
+@@ -690,6 +716,7 @@ static int dbs_input_connect(struct input_handler *handler,
+ 	if (error)
+ 		goto err_open;
+ 
++	atomic_inc(&tb_inputs);
+ 	return 0;
+ 
+ err_open:
+@@ -701,13 +728,21 @@ err_register:
+ 
+ static void dbs_input_disconnect(struct input_handle *handle)
+ {
++	atomic_dec(&tb_inputs);
+ 	input_close_device(handle);
+ 	input_unregister_handle(handle);
+ 	kfree(handle);
+ }
+ 
+ static const struct input_device_id dbs_ids[] = {
+-	{ .driver_info = 1 },
++	/* KG6 terminates the table on zero flags. Match direct touch only. */
++	{
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT | INPUT_DEVICE_ID_MATCH_KEYBIT |
++			 INPUT_DEVICE_ID_MATCH_PROPBIT,
++		.evbit = { BIT_MASK(EV_KEY) | BIT_MASK(EV_ABS) },
++		.keybit = { [BIT_WORD(BTN_TOUCH)] = BIT_MASK(BTN_TOUCH) },
++		.propbit = { [BIT_WORD(INPUT_PROP_DIRECT)] = BIT_MASK(INPUT_PROP_DIRECT) },
++	},
+ 	{ },
+ };
+ 
+@@ -865,6 +900,21 @@ void rothko_touch_boost_irq_enter(void)
+ }
+ EXPORT_SYMBOL_GPL(rothko_touch_boost_irq_enter);
+ 
++/* Tables are descending. Start at the highest OPP no greater than
++ * half of the cluster maximum until userspace supplies its own hint.
++ */
++static int tb_default_opp(const u32 *khz, int n)
++{
++	int i;
++
++	if (n <= 0)
++		return -1;
++	for (i = 0; i < n - 1; i++)
++		if (khz[i] <= khz[0] / 2)
++			break;
++	return i;
++}
++
+ static void tb_policy_init(void)
+ {
+ 	int cpu;
+@@ -906,6 +956,8 @@ static void tb_policy_init(void)
+ 			}
+ 			khz[j + 1] = v;
+ 		}
++		if (policy_num < CLUSTER_MAX)
++			boost_opp_cluster[policy_num] = tb_default_opp(khz, n);
+ 		c->opp_cnt = n;
+ 		for (i = 0; i < n; i++)
+ 			c->opp_khz[i] = khz[i];
+@@ -992,6 +1044,7 @@ static ssize_t tb_proc_read(struct file *file, char __user *ubuf,
+ 			"policy_num=%d enable=%d touch_boost_on=%d game=%d\n"
+ 			"boost_start=%lld boost_stop=%lld game_on=%lld game_off=%lld\n"
+ 			"irq_affinity_ok=%lld irq_affinity_fail=%lld input_events=%lld fpsgo_cb=%lld\n"
++			"touch_devices=%d qos_errors=%lld\n"
+ 			"grp: top_aware=%d refcnt=%d force=%d dvfs_ctrl=%d thr0=%d thr0_util=%d cap0=%u weight0=%u\n",
+ 			policy_num, enable, touch_boost_on, tb_irq.game_mode,
+ 			atomic64_read(&tb_stat_boost_start),
+@@ -1002,6 +1055,7 @@ static ssize_t tb_proc_read(struct file *file, char __user *ubuf,
+ 			atomic64_read(&tb_stat_irq_affinity_fail),
+ 			atomic64_read(&tb_stat_input_events),
+ 			atomic64_read(&tb_stat_fpsgo_cb),
++			atomic_read(&tb_inputs), atomic64_read(&tb_qos_errors),
+ 			get_top_grp_aware(), get_top_grp_aware_refcnt(),
+ 			READ_ONCE(tb_top_grp_force_ctrl),
+ 			READ_ONCE(tb_grp_dvfs_ctrl),
+@@ -1037,7 +1091,7 @@ static ssize_t tb_proc_write(struct file *file, const char __user *ubuf,
+ 		ret = kstrtoll(buf, 10, &llval);
+ 		if (ret)
+ 			return ret;
+-		*(long long *)param->ptr = llval;
++		WRITE_ONCE(*(long long *)param->ptr, llval);
+ 		return count;
+ 	}
+ 
+@@ -1047,7 +1101,9 @@ static ssize_t tb_proc_write(struct file *file, const char __user *ubuf,
+ 
+ 	switch (param->kind) {
+ 	case TB_INT:
+-		*(int *)param->ptr = val;
++		WRITE_ONCE(*(int *)param->ptr, val);
++		if (param->ptr == &enable && !val && READ_ONCE(tb_wq))
++			tb_force_stop_touch_boost();
+ 		break;
+ 	case TB_OPP:
+ 		if (param->cid >= 0 && param->cid < policy_num &&
+@@ -1156,8 +1212,6 @@ static int __init touch_boost_init(void)
+ 	tb_grp_init_capacity();
+ 	tb_parse_touch_dt();
+ 
+-	tb_create_proc();
+-
+ 	tb_wq = create_singlethread_workqueue("mt_usrtch__work");
+ 	if (!tb_wq) {
+ 		pr_err("workqueue create failed\n");
+@@ -1169,6 +1223,7 @@ static int __init touch_boost_init(void)
+ 	spin_lock_init(&ktchboost.touch_lock);
+ 	init_waitqueue_head(&ktchboost.wq);
+ 	atomic_set(&ktchboost.event, 0);
++	tb_create_proc();
+ 
+ 	ret = input_register_handler(&dbs_input_handler);
+ 	if (ret)
+diff --git a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
+index f9517294ddaa81178223dff693ab6c352d9f8612..3275bbd565707b62b7df982c15a21471d47d1585 100644
+--- a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
++++ b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
+@@ -272,6 +272,10 @@ static struct iorap2_record iorap2_records[IORAP2_RECORDS];
+ static unsigned int iorap2_nr_active;
+ static u64 iorap2_generation;
+ static u64 iorap2_starts, start_errors;
++static u64 tid_starts, joined_starts, start_not_found, start_uid_mismatch;
++static u64 start_invalid, start_busy, start_nomem, start_fault;
++static u64 size_v3, size_legacy, preread_ok, preread_failed;
++static u64 pte_failed, pte_missed;
+ static u64 iorap2_published;
+ static u64 iorap2_served;
+ static struct proc_dir_entry *iorap2_proc;
+@@ -777,8 +781,10 @@ static int mi_lb_hot_cmd(unsigned int cmd, void __user *arg)
+ 		return -EOPNOTSUPP;
+ 	if (i < MPS_SLOTS && mi_hot[i]->running)
+ 		return -EBUSY;
+-	if (i == MPS_SLOTS && !snapshot)
++	if (i == MPS_SLOTS && !snapshot) {
++		pte_missed++;
+ 		return 0;
++	}
+ 	if (i < MPS_SLOTS)
+ 		slot = i;
+ 	if (slot == MPS_SLOTS || atomic_read(&mi_running) >= 2)
+@@ -1262,6 +1268,34 @@ static int iorap2_compile(struct iorap2_capture *capture)
+ 	return 0;
+ }
+ 
++/*
++ * HyperOS may name a render thread. Resolve it to the process identity
++ * used by iorap2_touch(), pinning the TGID under RCU. Do not accept a
++ * different UID or a recycled numeric PID as the owner of a capture.
++ */
++static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, bool start)
++{
++	struct task_struct *task;
++	struct pid *group = NULL;
++
++	if (!nr || nr > INT_MAX)
++		return NULL;
++	rcu_read_lock();
++	task = pid_task(find_vpid(nr), PIDTYPE_PID);
++	if (!task || !pid_alive(task)) {
++		if (start)
++			start_not_found++;
++	} else if (!uid_eq(task_uid(task), uid) ||
++		   !uid_eq(task_uid(task->group_leader), uid)) {
++		if (start)
++			start_uid_mismatch++;
++	} else {
++		group = get_pid(task_tgid(task));
++	}
++	rcu_read_unlock();
++	return group;
++}
++
+ static int iorap2_control(unsigned int cmd, void __user *arg)
+ {
+ 	struct iorap2_v3_collect request;
+@@ -1270,8 +1304,6 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 	unsigned int i, free_slot = IORAP2_SESSIONS;
+ 	unsigned long flags;
+ 	struct pid *pid;
+-	struct task_struct *task;
+-	bool live;
+ 	kuid_t uid;
+ 	u32 nr;
+ 	int ret;
+@@ -1301,9 +1333,15 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 			free_slot = i;
+ 			break;
+ 		}
+-		if ((cmd == IORAP2_V3_FINISH || cmd == IORAP2_V3_CANCEL) &&
+-		    nr && pid_vnr(capture->pid) != nr)
+-			return 0;
++		if ((cmd == IORAP2_V3_FINISH || cmd == IORAP2_V3_CANCEL) && nr) {
++			bool same;
++
++			pid = iorap2_owner_tgid(nr, uid, false);
++			same = pid && pid == capture->pid;
++			put_pid(pid);
++			if (!same)
++				return 0;
++		}
+ 		capture = iorap2_detach(i);
+ 		if (cmd == IORAP2_V3_FINISH) {
+ 			ret = iorap2_compile(capture);
+@@ -1325,16 +1363,19 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 		return -EBUSY;
+ 	if (!nr || nr > INT_MAX)
+ 		return -EINVAL;
+-	pid = find_get_pid(nr);
++	pid = iorap2_owner_tgid(nr, uid, true);
+ 	if (!pid)
+ 		return -ESRCH;
+-	rcu_read_lock();
+-	task = pid_task(pid, PIDTYPE_TGID);
+-	live = task && uid_eq(task_uid(task), uid);
+-	rcu_read_unlock();
+-	if (!live) {
++	/* Repeated starts from threads in the same launch must not erase
++	 * the events already saved by the leader or extend its time limit.
++	 */
++	old = iorap2_active[free_slot];
++	if (old && old->pid == pid && time_before(jiffies, old->started + 2 * HZ)) {
++		joined_starts++;
++		if (pid_vnr(pid) != nr)
++			tid_starts++;
+ 		put_pid(pid);
+-		return -ESRCH;
++		return 0;
+ 	}
+ 	capture = kvzalloc(sizeof(*capture), GFP_KERNEL);
+ 	if (!capture) {
+@@ -1356,6 +1397,8 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 	if (!old && iorap2_nr_active == 1)
+ 		schedule_delayed_work(&iorap2_expiry, IORAP2_SESSION_TTL);
+ 	iorap2_free_capture(old);
++	if (pid_vnr(pid) != nr)
++		tid_starts++;
+ 	iorap2_starts++;
+ 	return 0;
+ }
+@@ -1387,6 +1430,10 @@ static int iorap2_query(struct iorap2_client *client, unsigned int cmd, void __u
+ 		if (first > IORAP2_V3_REAL_TIMING && first < 10000)
+ 			return -EINVAL;
+ 		legacy = first >= 10000;
++		if (legacy)
++			size_legacy++;
++		else
++			size_v3++;
+ 		if (copy_from_user(&request, arg, legacy ? sizeof(request.key) :
+ 				   IORAP2_SIZE_BYTES))
+ 			return -EFAULT;
+@@ -1484,9 +1531,15 @@ static long iorap2_ioctl(struct file *file, unsigned int cmd, unsigned long para
+ 	case LB_PTE_STOP:
+ 	case LB_PTE_INTERRUPT:
+ 		ret = mi_lb_hot_cmd(cmd, arg);
++		if (ret)
++			pte_failed++;
+ 		break;
+ 	case LB_PREREAD:
+ 		ret = mi_lb_dealwith_preread_cmd(arg);
++		if (ret)
++			preread_failed++;
++		else
++			preread_ok++;
+ 		break;
+ #endif
+ 	case IORAP2_V3_START:
+@@ -1494,8 +1547,15 @@ static long iorap2_ioctl(struct file *file, unsigned int cmd, unsigned long para
+ 	case IORAP2_V3_CLEAR:
+ 	case IORAP2_V3_FINISH:
+ 		ret = iorap2_control(cmd, arg);
+-		if (cmd == IORAP2_V3_START && ret)
++		if (cmd == IORAP2_V3_START && ret) {
+ 			start_errors++;
++			switch (ret) {
++			case -EINVAL: start_invalid++; break;
++			case -EBUSY: start_busy++; break;
++			case -ENOMEM: start_nomem++; break;
++			case -EFAULT: start_fault++; break;
++			}
++		}
+ 		break;
+ 	case IORAP2_V3_GET_SIZE:
+ 	case IORAP2_V3_GET_RECORD:
+@@ -1558,6 +1618,11 @@ static int stats_show(struct seq_file *m, void *unused)
+ 	seq_printf(m, "enabled=%u active=%u starts=%llu records=%llu empty=%llu expired=%llu\n",
+ 		   enabled, iorap2_nr_active, iorap2_starts, iorap2_published, empty, expired);
+ 	seq_printf(m, "start_errors=%llu timed=%u\n", start_errors, READ_ONCE(timed));
++	seq_printf(m, "tid_starts=%llu joined=%llu not_found=%llu uid_mismatch=%llu invalid=%llu busy=%llu nomem=%llu fault=%llu\n",
++		   tid_starts, joined_starts, start_not_found, start_uid_mismatch,
++		   start_invalid, start_busy, start_nomem, start_fault);
++	seq_printf(m, "v3_sizes=%llu legacy_sizes=%llu preread_ok=%llu preread_failed=%llu pte_failed=%llu pte_missed=%llu\n",
++		   size_v3, size_legacy, preread_ok, preread_failed, pte_failed, pte_missed);
+ 	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
+ 		   queries, misses, iorap2_served, served_v3, served_legacy);
+ #ifndef MODULE

@@ -378,7 +378,7 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
           du -sh "$ART" || true
 
-      - name: Verify 0015 and prepare Image.lz4
+      - name: Verify 0017 and prepare Image.lz4
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/artifacts"
@@ -387,6 +387,17 @@ jobs:
           sha256sum Image.lz4
           lz4 -dc Image.lz4 | cmp - Image
           grep -aFq 'Linux version 6.18.70-CLANNAD-20270101 ' Image
+          grep -aFq 'tid_starts=%llu joined=%llu' Image
+          grep -aFq 'touch_devices=%d qos_errors=%lld' Image
+          for option in ARCH_QCOM PCIE_QCOM QCOM_EBI2 QCOM_GENI_SE SERIAL_QCOM_GENI SERIAL_QCOM_GENI_CONSOLE USB_DWC3_QCOM GUNYAH GUNYAH_IRQFD GUNYAH_IOEVENTFD GUNYAH_QCOM_TRUSTED_VM ARCH_TEGRA ARCH_TEGRA_234_SOC TEGRA_BPMP TEGRA_HSP_MBOX SERIAL_TEGRA_TCU SERIAL_TEGRA_TCU_CONSOLE ARCH_HISI PCIE_KIRIN POWER_RESET_HISI SCSI_UFS_HISI HISI_THERMAL ARCH_SUNXI SERIAL_SAMSUNG SERIAL_SAMSUNG_CONSOLE SERIAL_SPRD SERIAL_SPRD_CONSOLE SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE USB_DWC3; do
+            if grep -Eq "^CONFIG_$option=[ym]$" config.effective; then
+              echo "Unexpected non-rothko option $option" >&2
+              exit 1
+            fi
+          done
+          for option in ARCH_MEDIATEK TTY SERIAL_8250 SERIAL_8250_MT6577 MTK_UART_APDMA MTK_UARTHUB PCIE_MEDIATEK_GEN3 PHY_MTK_PCIE USB_MTU3 USB_MTU3_DUAL_ROLE SCSI_UFS_MEDIATEK SCSI_UFS_ROTHKO ROTHKO_THN31_NFC ROTHKO_TOUCH_BOOST ROTHKO_IORAP ROTHKO_TASK_TURBO ROTHKO_METIS ROTHKO_CPUQOS ROTHKO_CORE_CTL ROTHKO_MILLET ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_DYNAMIC_READAHEAD ROTHKO_XIAOMI_PROC_NODES MTK_ROTHKO_WLAN RESET_CONTROLLER GPIOLIB PM_GENERIC_DOMAINS; do
+            grep -Fx "CONFIG_$option=y" config.effective
+          done
           grep -Fx 'CONFIG_MI_RMAP_EFFICIENCY=y' config.effective
           grep -Fx 'CONFIG_ROTHKO_RECLAIM_MONITOR=y' config.effective
           grep -Fx 'CONFIG_LRU_GEN=y' config.effective
@@ -414,12 +425,12 @@ jobs:
           grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
           grep '^CONFIG_CMDLINE=' config.effective | grep -vF 'clk_ignore_unused'
           grep -Fx '# CONFIG_MTK_APUSYS_DEBUG is not set' config.effective
-          echo "Verified 0015 waiter guards, LZ4 round trip, hardware DONE, IORap2 and MML1"
+          echo "Verified 0017 platform and waiter guards, LZ4 round trip, hardware DONE, IORap2 and MML1"
           for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP CPU_IDLE_GOV_MENU ROTHKO_DYNAMIC_READAHEAD ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_METIS ROTHKO_TASK_TURBO MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
-          printf '6.18.70-CLANNAD-20270101 / GKI / 0015\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=on\niorap_timed=on\ndynamic_readahead=on\nerofs_bypass=on\nspeed_touch=on\nrtg=on\ntrace_mem=on\nmenu_short=on\nplatform=639b72a303c2\ntask_turbo_waiter_guards=on\n' >> build-info.txt
+          printf '6.18.70-CLANNAD-20270101 / GKI / 0017\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=on\niorap_timed=on\ndynamic_readahead=on\nerofs_bypass=on\nspeed_touch=on\nrtg=on\ntrace_mem=on\nmenu_short=on\nplatform=639b72a303c2\ntask_turbo_waiter_guards=on\nkg6_groups=8\niorap_tid=1\ntouch_direct=1\nplatform_trim=1\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
