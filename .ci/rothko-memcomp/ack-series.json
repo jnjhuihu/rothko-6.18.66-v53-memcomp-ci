@@ -1,0 +1,65 @@
+{
+  "reference": [
+    "android18-7.3-lts eeb97cbfb69f326d2a90a3de6db6b4c7a95b3bf7",
+    "android-mainline c10d80856ebe2c23444b08cf3288554b28382af3"
+  ],
+  "series": [
+    {
+      "source": "8d596d8b81ef56bf61538d6b4761a7b0d6138280",
+      "input": "01-cow-lru/01-8d596d8b81ef.patch",
+      "sha256": "00a837fd8a9025becc1764989d10191958bb53684309375e327c090ada73e2b5"
+    },
+    {
+      "source": "9909b088b1f0b913aa318605544a38bbd25e9abf",
+      "input": "02-zsmalloc/01-9909b088b1f0.patch",
+      "sha256": "8994f103a699ddf9359b868d481e27b285246bd6403f63903de42f8e2edf5eda"
+    },
+    {
+      "source": "59e88952a82706bb330063353964d8a2525c3428",
+      "input": "02-zsmalloc/02-59e88952a827.patch",
+      "sha256": "0372534f1467ce97a2bab43d64fb0999f520710f38cd04564f0b8d9837470832"
+    },
+    {
+      "source": "7ef28e8b81426375ddec0f1c1459767cc9b2df2c",
+      "input": "02-zsmalloc/03-7ef28e8b8142.patch",
+      "sha256": "4194ca254c3183cf9a7124d3e23a6e7297a9643db6ed8fae5906f0aa0309de1e"
+    },
+    {
+      "source": "0abea609f37e984647f9a2af95eb6256c3227b7a",
+      "input": "02-zsmalloc/04-0abea609f37e.patch",
+      "sha256": "4a8085fd7c388bff32f12278843c2dac0aa1487698d6a553320b0c5f55e1bab9"
+    },
+    {
+      "source": "b0bc1c75f304099347cfc0cc880b556966b54138",
+      "input": "03-psi/01-b0bc1c75f304.patch",
+      "sha256": "c613bb4372d9f0f390feea8471744cffe3716ad34b6f4b4ce7ebb64cc29eba93"
+    },
+    {
+      "source": "e1c345582c979ed44f881dec0b3137d862097c6b",
+      "input": "04-page-cache/01-e1c345582c97.patch",
+      "sha256": "943480136c828111c0c3147340e3a5247fc33338a11fbb098d10717536b2076a"
+    },
+    {
+      "source": "32cd1afeca96076bf2408c61f552d98e3de94884",
+      "input": "04-page-cache/02-32cd1afeca96.patch",
+      "sha256": "87ce515210f3c03a09d9b601ac18f38851e47e60d64d61191d665919b9552673"
+    },
+    {
+      "source": "d305927765cf6025bc11db9d96c06ea663230ddd",
+      "input": "05-nohz-deferment/01-d305927765cf.patch",
+      "sha256": "81c396cb1fb92134fe4a2ae0f957ca33a55482e80f45055abe9f1828125e05db"
+    },
+    {
+      "source": "75990fb534e858ac61ae7651c4695e0905a04443",
+      "input": "06-irq-entry/01-75990fb534e8.patch",
+      "sha256": "f6b006365df267931e278276b3d965132c0476cf8f6b9f1d1f40f35a16fbc57b"
+    }
+  ],
+  "files": {
+    "mm/memory.c": "199b96a8291d0cf18cc1955b6db2b4d5dad27767a77e337dd7299549fb0608b9",
+    "mm/zsmalloc.c": "e1ab4e3d59db20ad1a10fe7a92c577e066477c9ef033100e7becbc07f7d04397",
+    "kernel/sched/psi.c": "3535edf5d2ffd4ccb5ea3df56ee733bb7797299b5af6a5f17753d13ae26469b4",
+    "mm/filemap.c": "75f1ac8bdc3863043fc12b05d860ea86072e9c2f19fc533977da5d5eb26b3a75",
+    "kernel/time/tick-sched.c": "b7799a886e35a9914b1b8ceb79a91e13c362a018dafcaabbf511fe876a122b31"
+  }
+}

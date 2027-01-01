@@ -173,23 +173,42 @@ config MEMCOMP_DEFAULT_COMPRESSOR
 	  implementation registered later can enable batched compression
 	  without changing that choice.
 
-config MI_RMAP_EFFICIENCY
-	bool "Bounded protection of heavily shared file pages"
-	depends on MEMCOMP && LRU_GEN && SYSFS
+config ROTHKO_DYNAMIC_READAHEAD
+	bool "Rothko background readahead controls"
+	depends on ARM64 && ANDROID_VENDOR_HOOKS && CPUSETS && SYSFS
 	help
-	  Let kswapd avoid a fraction of reverse mapping walks during mild
-	  reclaim. Direct reclaim, large folios, cgroup limit reclaim and
-	  urgent reclaim use the normal path. Set mi_mapcount_thres under
-	  /sys/kernel/mm/lru_gen to 0 to turn it off for subsequent batches.
+	  Add optional background file and mmap window limits, EROFS
+	  fallback and owner UID exclusions. Pressure filtering is enabled
+	  initially. The EROFS override is off.
 
-config ROTHKO_RECLAIM_MONITOR
-	bool "Track reclaim stalls and adapt low-priority readahead on rothko"
-	depends on MEMCOMP && LRU_GEN && SYSFS
+config MI_RMAP_EFFICIENCY
+	bool "Rothko bounded shared file page protection"
+	depends on ARM64 && LRU_GEN && SYSFS
 	help
-	  Count single and accumulated 16 ms stalls in 48 ms task windows.
-	  Under pressure, briefly limit speculative reads by low-priority
-	  app threads. The policy can be disabled independently through
-	  /sys/kernel/mm/lru_gen/reclaim_ra_enabled. Only totals are exposed.
+	  Allow kswapd to defer reference walks for a small fraction of
+	  clean mapped file pages under mild pressure. The threshold
+	  starts at 32. Set zero to disable protection.
+
+config ROTHKO_MI_WMARK
+	bool "Rothko extra free memory watermark control"
+	depends on ARM64 && SYSFS
+	help
+	  Expose a bounded extra_free_kbytes control. The initial value
+	  is zero. Existing min_free_kbytes and scale settings are kept.
+
+config ROTHKO_KSHRINK_SLABD
+	bool "Rothko limited asynchronous slab reclaim"
+	depends on ARM64 && MEMCG && LRU_GEN && SYSFS
+	help
+	  Allow one outstanding non-root memcg slab scan after direct
+	  reclaim has met its target. Start in adaptive mode. Use zero for sync.
+
+config ROTHKO_MI_RECLAIM
+	bool "Rothko on-demand reclaim and foreground file-first hint"
+	depends on ARM64 && MEMCG && SWAP && SYSFS && CPUSETS
+	help
+	  Provide bounded, explicit memory reclaim and an optional first-pass
+	  file preference for foreground tasks. Leave global VM tunables alone.
 
 config MEMCOMP_DEBUG_STATS
 	bool "Debug statistics for memcomp"

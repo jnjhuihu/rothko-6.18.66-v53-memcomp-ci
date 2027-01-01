@@ -3307,9 +3307,6 @@ memcomp_prepare_payload_locked(struct memcomp_reclaim_ctx **ctxp,
 	struct memcomp_ctx_timing_record *timing = &ctx->timing;
 	struct zs_pool *pool;
 	enum memcomp_compress_timing_outcome timing_outcome;
-#ifdef CONFIG_CRYPTO_LZ4KD
-	struct sddc_candidate candidate = { };
-#endif
 	enum memcomp_raw_reason raw_reason = MEMCOMP_RAW_NONE;
 	void *compressed;
 	unsigned long element;
@@ -3434,16 +3431,6 @@ have_payload:
 	}
 
 	timing_start = memcomp_ctx_timing_phase_start(timing);
-#ifdef CONFIG_CRYPTO_LZ4KD
-	if (allow_slow && !target && !IS_ENABLED(CONFIG_MEMCOMP_KUNIT_TEST) &&
-	    sddc_try_pack(handle, compressed, dst_len, &candidate)) {
-		memcomp_ctx_timing_phase_end(timing, timing_start,
-					     &timing->timing_zs_ns);
-		*length = dst_len;
-		*pool_idx = target;
-		return 0;
-	}
-#endif
 	ret = memcomp_payload_zs_malloc(pool, dst_len, handle, allow_slow,
 					store);
 	if (ret) {
@@ -3471,7 +3458,8 @@ have_payload:
 
 	zs_obj_write(pool, *handle, (void *)compressed, dst_len);
 #ifdef CONFIG_CRYPTO_LZ4KD
-	sddc_seed(handle, compressed, dst_len, &candidate);
+	if (allow_slow && !target && !IS_ENABLED(CONFIG_MEMCOMP_KUNIT_TEST))
+		sddc_try_pack(handle, compressed, dst_len);
 #endif
 #ifdef CONFIG_MEMCOMP_KUNIT_TEST
 	/* Observe the supplied bytes only after the real object copy. */
@@ -6151,7 +6139,6 @@ static struct attribute *memcomp_attrs[] = {
 	&compressor_attr.attr,
 #ifdef CONFIG_CRYPTO_LZ4KD
 	&sddc_attr.attr,
-	&sddc_skipped_bytes_attr.attr,
 #endif
 #ifdef CONFIG_MEMCOMP_DEBUG_STATS
 	&placement_events_attr.attr,

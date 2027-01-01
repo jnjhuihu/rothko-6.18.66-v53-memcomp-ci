@@ -127,7 +127,6 @@
 #include <linux/mm_inline.h>
 #include <linux/blk-cgroup.h>
 #include <linux/fadvise.h>
-#include <linux/rothko_os4.h>
 #include <linux/sched/mm.h>
 #include <trace/hooks/mm.h>
 
@@ -637,23 +636,12 @@ static unsigned long ractl_max_pages(struct readahead_control *ractl,
 	trace_android_vh_ra_tuning_max_page(ractl, &max_pages);
 
 #ifdef CONFIG_ROTHKO_DYNAMIC_READAHEAD
-	/* The trace hook lacks req_size. Bound only the speculative portion
-	 * here, before the existing stall limiter checks for prior overrides.
-	 */
+	/* The hook does not supply req_size. Keep requested I/O intact. */
 	if (ractl->file)
 		max_pages = rothko_ra_cap(READ_ONCE(ractl->ra->ra_pages),
 					  max_pages, req_size);
 #endif
 
-#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-	/* Respect explicit IO sizes and any prior window adjustment. */
-	if (ractl->file && max_pages > 8 && req_size < max_pages &&
-	    max_pages == READ_ONCE(ractl->ra->ra_pages))
-		max_pages = rothko_reclaim_ra_limit(max_pages, req_size);
-#endif
-#ifdef CONFIG_ROTHKO_IORAP
-	rothko_iorap_ra(ractl, &max_pages, req_size);
-#endif
 	return max_pages;
 }
 

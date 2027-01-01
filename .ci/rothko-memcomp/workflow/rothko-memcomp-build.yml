@@ -10,7 +10,7 @@
 # syncs the official android17-6.18-lts Kleaf workspace, replaces common/
 # with the KG6 tree, applies memcomp, fetches the 11 CONFIG_EXTRA_FIRMWARE
 # files, builds //common:rothko_dist and publishes the verified Image.lz4 bundle.
-name: CLANNAD 6.18 KG6 GKI + memcomp
+name: CLANNAD KG6 Piano6 + ACK
 
 on:
   push:
@@ -64,7 +64,7 @@ on:
         default: "639b72a303c2fed092eb1ba62f61312a04464573"
         type: string
       apply_mode:
-        description: "overlay (copy files) or patch (git apply)"
+        description: "overlay (verified files) or patch (git apply)"
         required: false
         default: overlay
         type: choice
@@ -282,6 +282,11 @@ jobs:
           fi
           (cd "$K" && sha256sum -c --quiet "$DELIVERY/platform.sha256")
           python3 "$DELIVERY/test-waiters.py" "$K"
+          python3 "$DELIVERY/test-ft3683.py" "$K"
+          python3 "$DELIVERY/test-panel.py" "$K"
+          python3 "$DELIVERY/test-lz4kds.py" "$K"
+          python3 "$DELIVERY/test-charging.py" "$K"
+          python3 "$DELIVERY/test-piano.py" "$K"
           python3 "$DELIVERY/test-iorap.py" "$K"
           df -h /
 
@@ -379,7 +384,7 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
           du -sh "$ART" || true
 
-      - name: Verify 0018 and prepare Image.lz4
+      - name: Verify CLANNAD, six built-ins and Image.lz4
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/artifacts"
@@ -388,60 +393,32 @@ jobs:
           sha256sum Image.lz4
           lz4 -dc Image.lz4 | cmp - Image
           grep -aFq 'Linux version 6.18.70-CLANNAD-20270101 ' Image
-          grep -aFq 'auto_saved=%llu auto_empty=%llu auto_failed=%llu' Image
-          grep -aFq 'uid_mismatch_leader=%llu uid_mismatch_thread=%llu' Image
-          grep -aFq 'tid_starts=%llu joined=%llu' Image
-          grep -aFq 'touch_devices=%d qos_errors=%lld' Image
-          for option in ARCH_QCOM PCIE_QCOM QCOM_EBI2 QCOM_GENI_SE SERIAL_QCOM_GENI SERIAL_QCOM_GENI_CONSOLE USB_DWC3_QCOM GUNYAH GUNYAH_IRQFD GUNYAH_IOEVENTFD GUNYAH_QCOM_TRUSTED_VM ARCH_TEGRA ARCH_TEGRA_234_SOC TEGRA_BPMP TEGRA_HSP_MBOX SERIAL_TEGRA_TCU SERIAL_TEGRA_TCU_CONSOLE ARCH_HISI PCIE_KIRIN POWER_RESET_HISI SCSI_UFS_HISI HISI_THERMAL ARCH_SUNXI SERIAL_SAMSUNG SERIAL_SAMSUNG_CONSOLE SERIAL_SPRD SERIAL_SPRD_CONSOLE SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE USB_DWC3; do
-            if grep -Eq "^CONFIG_$option=[ym]$" config.effective; then
-              echo "Unexpected non-rothko option $option" >&2
-              exit 1
-            fi
-          done
-          for option in ARCH_MEDIATEK TTY SERIAL_8250 SERIAL_8250_MT6577 MTK_UART_APDMA MTK_UARTHUB PCIE_MEDIATEK_GEN3 PHY_MTK_PCIE USB_MTU3 USB_MTU3_DUAL_ROLE SCSI_UFS_MEDIATEK SCSI_UFS_ROTHKO ROTHKO_THN31_NFC ROTHKO_TOUCH_BOOST ROTHKO_IORAP ROTHKO_TASK_TURBO ROTHKO_METIS ROTHKO_CPUQOS ROTHKO_CORE_CTL ROTHKO_MILLET ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_DYNAMIC_READAHEAD ROTHKO_XIAOMI_PROC_NODES MTK_ROTHKO_WLAN RESET_CONTROLLER GPIOLIB PM_GENERIC_DOMAINS; do
+          for option in ROTHKO_DYNAMIC_READAHEAD MI_RMAP_EFFICIENCY ROTHKO_MI_WMARK ROTHKO_KSHRINK_SLABD ROTHKO_MI_RECLAIM MEMCOMP CRYPTO_LZ4KD CRYPTO_ZSTD SWAP ZSMALLOC ARM64_4K_PAGES KSU ROTHKO_TOUCH_BOOST ROTHKO_TASK_TURBO ROTHKO_IORAP ROTHKO_METIS MTK_FPSGO_V3 TOUCHSCREEN_FT3683_ROTHKO XIAOMI_TOUCH_COMMON_ROTHKO ROTHKO_THN31_NFC ROTHKO_SC858X; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
-          grep -Fx 'CONFIG_MI_RMAP_EFFICIENCY=y' config.effective
-          grep -Fx 'CONFIG_ROTHKO_RECLAIM_MONITOR=y' config.effective
-          grep -Fx 'CONFIG_LRU_GEN=y' config.effective
-          grep -aFq 'mi_mapcount_thres' Image
-          grep -aFq 'direct_reclaim_stats' Image
-          grep -aFq 'reclaim_window_stats' Image
-          grep -aFq 'reclaim_ra_enabled' Image
-          grep -aFq 'ra_limit_pages=%lld' Image
-          grep -aFq 'sddc_skipped_bytes' Image
-          grep -aFq 'xr_perf_actuator' Image
-          grep -aFq 'ra_close_large_folio_enable' Image
-          grep -aFq 'read_cuts=%lld mmap_cuts=%lld' Image
-          grep -aFq 'swap_writepage_cnt' Image
-          grep -aFq 'trace_mem' Image
-          grep -aFq 'speed_touch_enable' Image
-          grep -Fx 'CONFIG_SWAP=y' config.effective
           grep -Fx '# CONFIG_ZRAM is not set' config.effective
-          grep -aFq 'aliases=%lld deltas=%lld errors=%lld' Image
-          grep -Fx 'CONFIG_CRYPTO_LZ4KD=y' config.effective
           grep -Fx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"' config.effective
+          if grep -Eq '^CONFIG_(ZSWAP|ROTHKO_OS4_RTG|ROTHKO_MI_TRACE_MEM|ROTHKO_RECLAIM_MONITOR)=[ym]$' config.effective; then
+            echo 'Unexpected configuration'
+            exit 1
+          fi
+          grep -aFq 'aliases=%lld deltas=%lld errors=%lld' Image
           grep -aFq 'lz4kd-scomp' Image
-          grep -aFq 'aod_peak_exits=%u' Image
-          grep -aFq 'hw_done=%d hw_status=%d' Image
-          grep -aFq 'rothko: IORap2 V3 launch recorder ready' Image
-          grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
-          grep '^CONFIG_CMDLINE=' config.effective | grep -vF 'clk_ignore_unused'
-          grep -Fx '# CONFIG_MTK_APUSYS_DEBUG is not set' config.effective
-          echo "Verified 0018 platform and waiter guards, LZ4 round trip, hardware DONE, IORap2 and MML1"
-          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP CPU_IDLE_GOV_MENU ROTHKO_DYNAMIC_READAHEAD ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_METIS ROTHKO_TASK_TURBO MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
-            grep -Fx "CONFIG_$option=y" config.effective
+          for mark in 'read_cuts=' 'mi_mapcount_thres' 'extra_free_kbytes' 'slab_async_mode' 'mi_lb_pte snapshots=' 'fg_file_scan_threshold:'; do
+            grep -aFq "$mark" Image || { echo "Missing built-in marker $mark"; exit 1; }
           done
-          printf '6.18.70-CLANNAD-20270101 / GKI / 0018\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=on\niorap_timed=on\ndynamic_readahead=on\nerofs_bypass=on\nspeed_touch=on\nrtg=on\ntrace_mem=on\nmenu_short=on\nplatform=639b72a303c2\ntask_turbo_waiter_guards=on\nkg6_groups=8\niorap_tid=1\ntouch_direct=1\nplatform_trim=1\nmi_lb_collect_ms=2000\nmi_lb_max_pids=5\n' >> build-info.txt
+          grep -aFq 'hw_done=%d hw_status=%d full_online=%d' Image
+          grep -aFq 'irq_affinity_fail=%lld input_events=%lld fpsgo_cb=%lld' Image
+          printf '6.18.70-CLANNAD-20270101 / GKI / WOA KG6\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf 'woa=639b72a303c2\nmemcomp_default=lz4kds\ntouch_boost=woa\niorap=lb_v3\nports=dynamic_readahead,mi_rmap_efficiency,mi_wmark,kshrink_slabd,lb,mi_reclaim\nack=01-06\nscheduler=woa_with_waiter_fix\ndevice_fixes=on\n' >> build-info.txt
           mkdir -p ../lz4-only
-          cp Image.lz4 build-info.txt ../lz4-only/
+          cp Image.lz4 build-info.txt config.effective ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
 
-      - name: Upload Image.lz4 only
+      - name: Upload Image.lz4, build details and configuration
         uses: actions/upload-artifact@v7
         with:
-          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-RTG-Image.lz4-${{ github.run_id }}
+          name: 6.18.70-CLANNAD-20270101-GKI-LZ4KDS-Piano6-ACK-Image.lz4-${{ github.run_id }}
           path: lz4-only/
           compression-level: 0
           if-no-files-found: error

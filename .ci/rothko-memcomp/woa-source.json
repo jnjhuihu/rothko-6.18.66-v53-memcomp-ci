@@ -1,0 +1,839 @@
+{
+  "commit": "639b72a303c2fed092eb1ba62f61312a04464573",
+  "files": {
+    ".github/workflows/build-7.3.yml": {
+      "blob": "d5a139c9ab884b34280cafe3efc76b43aef7a77a",
+      "mode": "100644"
+    },
+    ".github/workflows/build-kg6.yml": {
+      "blob": "ae47c64578ed5b5c476ed25663c1e102cd291dd4",
+      "mode": "100644"
+    },
+    ".github/workflows/download.yml": {
+      "blob": "46f5dc2e6fa524e3f50fa6383366ce56888edb0c",
+      "mode": "100644"
+    },
+    ".github/workflows/kg6-kernel.yml": {
+      "blob": "c69d95dda21af548e400440968c2d6954576c8c7",
+      "mode": "100644"
+    },
+    ".github/workflows/rolling-kg6.yml": {
+      "blob": "dc43b0b469b01c8ef322f304d8e2aed2269948e4",
+      "mode": "100644"
+    },
+    "BUILD.bazel": {
+      "blob": "d5e2d86ef5da47241e36c4262e01b80f4597f488",
+      "mode": "100644"
+    },
+    "Documentation/admin-guide/kernel-parameters.txt": {
+      "blob": "98c4e6d803d90b5904ead131c58d7cf3cc67e398",
+      "mode": "100644"
+    },
+    "Documentation/admin-guide/mm/index.rst": {
+      "blob": "ebc83ca20fdcd570f8ae413e1cc7faa3205fe0a2",
+      "mode": "100644"
+    },
+    "Documentation/mm/index.rst": {
+      "blob": "ba6a8872849ba1746a09296ff1e431b397af0655",
+      "mode": "100644"
+    },
+    "Kbuild": {
+      "blob": "13324b4bbe236a50d388700fa6e8606258bc7c34",
+      "mode": "100644"
+    },
+    "MAINTAINERS": {
+      "blob": "5a17cf6d7cf57f3b3099479b7c3007d333926b7c",
+      "mode": "100644"
+    },
+    "Makefile": {
+      "blob": "702fe4523fb8ba92371149a812d5e9778002cab9",
+      "mode": "100644"
+    },
+    "README.md": {
+      "blob": "add2bdd237fb6dc6f2fcb7070f68ff909a60291c",
+      "mode": "100755"
+    },
+    "arch/arm64/configs/gki_defconfig": {
+      "blob": "af8cf1d48179e6bc8f187903daaa3da1e47db211",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_165_rekernel_android17_defconfig": {
+      "blob": "014e27150e1747bbc2d84c973542e27e5b00a590",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_165_rekernel_defconfig": {
+      "blob": "f5fb11e7f439b012a75051fa5c353c2c3569cd72",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_boot_reboot_diagnostic_defconfig": {
+      "blob": "a9ac60423a311592784220e9a944713fbcba3439",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_gki.fragment": {
+      "blob": "6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_kernelsu_defconfig": {
+      "blob": "93ac2b9bf3d7a22cc0c407f63f49707643f4a359",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_nogz_hcrx_test_defconfig": {
+      "blob": "a7295ef4ae9cc090ca378835dddda3c77d8833e9",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_nogz_vhe_defconfig": {
+      "blob": "42467c8f4f58edf2652752d75c017baa849b7c9d",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_nogz_vhe_n12_high_refresh_defconfig": {
+      "blob": "0f07fb3a2b855a9da060c6e8c22f1672465e2c60",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_nogz_vhe_n12_power_defconfig": {
+      "blob": "890eb2661c38eced64dd2796b5f3d40a8df3c7a5",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_noksu_android17_defconfig": {
+      "blob": "f0b0e054cd125f7acc08613d9d1076fe72d63b4f",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_pmsg_ksu_defconfig": {
+      "blob": "76738955019985c0f11bc1e286410ea875fe73f3",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_pmsg_standard_defconfig": {
+      "blob": "9d0191789688230d9ea8191545bba48217a8582c",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_pstore_200m_defconfig": {
+      "blob": "3db09224bcaca11366d8591b932dd0fb4ee0d30f",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_pstore_reader_diagnostic_defconfig": {
+      "blob": "ffb87ab076c4bee587b6b1c38b3e3bc214eb4995",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_selinux_permissive_defconfig": {
+      "blob": "9e5fa1324fc6c82045acfe3bedbe75ff4bfa02db",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_sleep_pstore_defconfig": {
+      "blob": "a00f5623048f15d3dcc947c21a4b3e4f238ff88f",
+      "mode": "100644"
+    },
+    "arch/arm64/configs/rothko_usb_gadget_defconfig": {
+      "blob": "7978b3f7ec72d26e434d423d2099d7820a68bc1b",
+      "mode": "100644"
+    },
+    "crypto/Kconfig": {
+      "blob": "3441a3d58a80d98ac032857d54d88b8cc6f26aeb",
+      "mode": "100644"
+    },
+    "crypto/Makefile": {
+      "blob": "386c01892aa09086f7c2b543d392348afd40de0b",
+      "mode": "100644"
+    },
+    "crypto/lz4.c": {
+      "blob": "57b713516aefac823f2af9481c828027b42490dd",
+      "mode": "100644"
+    },
+    "crypto/zstd.c": {
+      "blob": "32a339b74f34cf1c8294456afd76f7b4fe580512",
+      "mode": "100644"
+    },
+    "drivers/android/Kconfig": {
+      "blob": "5a661d83ad5bd9661292423f2465e29b1cd7ffcd",
+      "mode": "100644"
+    },
+    "drivers/android/Makefile": {
+      "blob": "eaaa3979e00aa67b816a5fea54c2290bcb056986",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/Makefile": {
+      "blob": "727f2ecf68fd0e55fde9ee81f11e57cdecf5f7eb",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-bringup.c": {
+      "blob": "50a6d507f2099e25fbff31664f23c2544eeeed84",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-gate.c": {
+      "blob": "81dadab8df6fce28de5c7cbedc23902dd855b24e",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-mdpsys.c": {
+      "blob": "758452a402c1b7a1026ba0b9433282f83279c4a9",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-mmsys.c": {
+      "blob": "2d34653eb02b3899404ac54ac0fd546d8e3d6f37",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-mtk.c": {
+      "blob": "54af722884684242421d3a74c0c53abdc69fd4f7",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-mux.c": {
+      "blob": "bfdb7e8f8dcc0b63209cfaad82afc53a0823e48c",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989-pll.c": {
+      "blob": "68685ca0699c3170de3ac662e2c5f8af3f36e583",
+      "mode": "100644"
+    },
+    "drivers/clk/mediatek/clk-mt6989.c": {
+      "blob": "3d78f9feb648733e99f010cdf046406f18e22f72",
+      "mode": "100644"
+    },
+    "drivers/cpuidle/governors/menu.c": {
+      "blob": "d50fb883f75ca6fc4fec0ef5f5422f4b7925e9db",
+      "mode": "100644"
+    },
+    "drivers/dma-buf/sw_sync.c": {
+      "blob": "3c20f1d31cf542ffba31d8808d933f9aeb0cf249",
+      "mode": "100644"
+    },
+    "drivers/extcon/extcon-mtk-usb.c": {
+      "blob": "e755163856203274e44bf3d5c44fd6727ec9ae33",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/Kconfig": {
+      "blob": "fa1fd80008a6bbfda991463133d71125d7e12a2d",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/Kconfig": {
+      "blob": "bd33102279658a980e313a76bccf0969c44ad239",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/Kconfig": {
+      "blob": "4c3c54f4db5e7f21372e9c1140ed520a806acb74",
+      "mode": "100755"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_disp_ccorr.c": {
+      "blob": "90b694769f851bc11cf5aab80fb20cfcce07060f",
+      "mode": "100755"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_disp_gamma.c": {
+      "blob": "fae618f615919ba2ef8d114552fe0f55dcf94ab5",
+      "mode": "100755"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_drm_crtc.c": {
+      "blob": "2945237fcb0752ed1c2fb97643ac22063873b086",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_drm_crtc.h": {
+      "blob": "73971497502d1f99c79bea25c5c49f37bf66b7d9",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_drm_ddp.h": {
+      "blob": "535182aabc500181b79c3335f6123fefb34c1a81",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_drm_ddp_comp.c": {
+      "blob": "d6d8f1770a335da8fbe9326466b0ec2fb6feb930",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_drm_drv.c": {
+      "blob": "0a183d3a5e2a826f698c938b9193dfa3b56c3ec5",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/mtk_dsi.c": {
+      "blob": "605b479335e7bdfdd4f1a4fd4ac9b56b9a408b8a",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/rothko_fod.c": {
+      "blob": "77a2899c88cc0d39ec54c216b648d83d09f8c236",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/rothko_fod.h": {
+      "blob": "72b911d4421876de42b25621c1fd7485f985f069",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/rothko_mi_display.c": {
+      "blob": "8352db3b165a8ceaff6b63b54f82936ba0630c38",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/mediatek_v2/rothko_mi_display.h": {
+      "blob": "a11029d2eaa111938e9e6d27af1e8f5dd9612a94",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/n12_36-stock-tables.h": {
+      "blob": "9a0c8de7e2eb7723730ea0a9583a4122a2b7c75b",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h": {
+      "blob": "eac9caf2af041c66a96be5cf576e441fb9396eca",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-dsc.h": {
+      "blob": "71deb0af156888ff40364d14ef266ef9b64292e8",
+      "mode": "100755"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-tables.h": {
+      "blob": "880a3b7ecaf522c52b05e4afda22ee45f503dbb0",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/panel-n12-42-02-0a-dsc-cmd.c": {
+      "blob": "6fc7b6150f1cd1df027a3520722a7547040ce5ad",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/vis_display.c": {
+      "blob": "159e5e43ec6775f0fb26882c1423c21e6e676285",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/vis_display.h": {
+      "blob": "989bebcadc0ae62c69e1c20e303c14fcd6c3c842",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/vis_display_fw.c": {
+      "blob": "a4da44a10ad1eeb618b43a1e42950b66d2fa1b69",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/vis_display_internal.h": {
+      "blob": "c3aab9f035cdb736fd9d9713744b3e5138cabed3",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/vis_display_ops.c": {
+      "blob": "d835cf27b71bf71537bbc93b13efdafe71a217fc",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/n12/vis_display_spi.c": {
+      "blob": "1e24d9db1c60ac57b0bcd6cb46abe1322402e7f9",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/vendor/drivers/misc/mediatek/slbc/slbc_trace.c": {
+      "blob": "c593275751ee3c4e5e1aed1835a3f19238c54b10",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/vendor/drivers/misc/mediatek/vcp/rv/vcp_helper.c": {
+      "blob": "188b2223b3314e0d749a4f0ce44eef5a3c23ed58",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/vendor/drivers/misc/mediatek/vcp/rv/vcp_logger.c": {
+      "blob": "7a47c413f813f172408074eb403d4ede19426ffb",
+      "mode": "100644"
+    },
+    "drivers/gpu/drm/mediatek/mt6989/vendor/drivers/soc/mediatek/mtk-mmdvfs-v3.c": {
+      "blob": "d551a917a2fc016e9c331fc10af84aa2fe9e663f",
+      "mode": "100755"
+    },
+    "drivers/gpu/drm/panel/Kconfig": {
+      "blob": "967265ed6fc96de06e07963f37c814772e269ffb",
+      "mode": "100644"
+    },
+    "drivers/input/touchscreen/rothko/ft3683/ft3683.c": {
+      "blob": "fc3054cca21c75d0f2ca832cccec699b0abf6786",
+      "mode": "100644"
+    },
+    "drivers/input/touchscreen/rothko/ft3683/xiaomi_touch_common.c": {
+      "blob": "07f4b7dde805c25bc8ae721a2f331becf6a8ae77",
+      "mode": "100644"
+    },
+    "drivers/input/touchscreen/rothko/ft3683/xiaomi_touch_common.h": {
+      "blob": "ca07fcee8188343860c7c3a41709753aafb59113",
+      "mode": "100644"
+    },
+    "drivers/kernelsu/Kbuild": {
+      "blob": "ba05b2d3eb3c6283b115ee40aed41a6c0731ae98",
+      "mode": "100644"
+    },
+    "drivers/media/platform/mediatek/rothko-vdec/mtk_vcodec_dec_drv.c": {
+      "blob": "72d9eac8fec8ce8ca6fceff87670fd6786b2bf01",
+      "mode": "100644"
+    },
+    "drivers/media/platform/mediatek/rothko-vdec/mtk_vcodec_drv.h": {
+      "blob": "77c9a31ddc20d951ea752264adce68e7a53381d0",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/Kconfig": {
+      "blob": "4fb479574340844e1d82f6199b5c7ba61d800c15",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/Makefile": {
+      "blob": "d4410436ef1fc4d34b5129718213ca33bb19d55f",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_cus/xgf_estimator.c": {
+      "blob": "8df5e624cbc8a6ab262f2a3242c769c22c644c8c",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_cus/xgf_estimator.h": {
+      "blob": "a6ac390841a48f6395d3adb847eef66190f95787",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/include/fpsgo_base.h": {
+      "blob": "cbb8781dfe93bf05407e17e03f7a3be570a08279",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/include/fpsgo_cpu_policy.h": {
+      "blob": "b27b59634565e085c74665b8ae81703fd5a6b718",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/include/fpsgo_sysfs.h": {
+      "blob": "fd13a41e283eacc686841bfe0b5c725834433242",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/include/fpsgo_trace_event.h": {
+      "blob": "098ab6f799c2b3555f4cc208f75c9d5722d33566",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/include/fpsgo_usedext.h": {
+      "blob": "6c76523ba6d70456fffed0b48f80037c5f2ddee7",
+      "mode": "100755"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/src/fpsgo_base.c": {
+      "blob": "c89ae7ff2dc3afe0c4dea0ae881bc390b168017f",
+      "mode": "100755"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/src/fpsgo_cpu_policy.c": {
+      "blob": "dd13f9d65951aacdaa27f23db7940830c45e92cd",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/base/src/fpsgo_sysfs.c": {
+      "blob": "8ce811eff6415ca75f80751425eb92fadb49ce51",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/composer/include/fps_composer.h": {
+      "blob": "98e3ab336576c45c431935a0a7e05344ecec39f5",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/composer/src/fps_composer.c": {
+      "blob": "fb1321a04b87b42bd72fa19b968177c1a9cd1f49",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/fbt_cpu.h": {
+      "blob": "231bf6ad753c7b3409bbfbdbee5fa450d6f9bdb1",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/fbt_cpu_ctrl.h": {
+      "blob": "fb656d85841754a0a8b0f3fcbbefbf9fe6a0c777",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/fbt_cpu_platform.h": {
+      "blob": "d6aea45e81ee91fdae14a861d342e783d9edd2c3",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/fbt_cpu_ux.h": {
+      "blob": "d6ac79e61e09455e03759cc91a2a84c421e0f1c3",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/fbt_usedext.h": {
+      "blob": "d701065440dec59cde8e916ea3d81106f5983ec9",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/mini_top.h": {
+      "blob": "576cdc6c739192f20fd4fc14a795f897209a149e",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/include/xgf.h": {
+      "blob": "b3c3dce1b6f4e113d66db09fef7a9fa547cf130e",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/fbt_cpu_platform.c": {
+      "blob": "b97a2755814867cd7a3275b4bfb6a3a8c1889987",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu.c": {
+      "blob": "4ba03f39e892212effc26c3712267e6795a6ca25",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu_ctrl.c": {
+      "blob": "abe6b9a4e12105db0f3e36a8f4a5bd6ae93daf0a",
+      "mode": "100755"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu_ux.c": {
+      "blob": "2f9ac8dbb1f1fb9206957dc0b837f4e4697e278e",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/mini_top.c": {
+      "blob": "01f154f16d2d53f0f5b38c982f151536788573ed",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/xgf.c": {
+      "blob": "cc16bdddba30891c055c76201f5d97922ddc4af5",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fpsgo_main.c": {
+      "blob": "f307007ee909e46fa22445df505a6a793b3b2c39",
+      "mode": "100755"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fstb/fstb.c": {
+      "blob": "c9af0f4eb966f0b16a9e2fbea535177e1c30a991",
+      "mode": "100755"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fstb/fstb.h": {
+      "blob": "fc3a6e98dff0738e2ac1fae20a8e8721e5ba8414",
+      "mode": "100755"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fstb/fstb_usedext.h": {
+      "blob": "f90ac957ba6e8ec00206457f06740ade0f70f007",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fstb/rothko_frs.c": {
+      "blob": "9545eaad944fc07cafcbcf26878c845596c71fb7",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/fstb/rothko_frs.h": {
+      "blob": "6274406a123fda9dcef79a9f499cf8c76794ae5b",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe1.h": {
+      "blob": "91534e4340e676b6105fddc4662e2608a879636a",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe1_main.c": {
+      "blob": "1e9f5795f096c18a0c07dff7e830fc61939c71f1",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe1_usedext.h": {
+      "blob": "64ece17e7d47daf0563b81f336898c496fac0d65",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe2.h": {
+      "blob": "08579321943808fc05fee85643f613f0a95069be",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe2_main.c": {
+      "blob": "852ce27ec9155d0ae52f8dd25ebeedf67d45219e",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe2_usedext.h": {
+      "blob": "9c6735f071041052ca81101dfacb02f04b443398",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe_common.c": {
+      "blob": "4db00e5a7bc8f117af9967570854beb50121359a",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe_common.h": {
+      "blob": "0c8510573cb83d96c0152cc97b68cd68433d6d80",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe_sysfs.c": {
+      "blob": "5c273099d59d2f98491bb6ed94c10e5d1792fe0c",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/gbe/gbe_sysfs.h": {
+      "blob": "878574b74f49923f6d1b132035762ab96b682369",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/fpsgo_v3/mt-plat/fpsgo_common.h": {
+      "blob": "61a7dd5bd658aa1cdaf4abb7c42e9e101f202f1f",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/perf_ioctl/ioctl_powerhal.c": {
+      "blob": "8b6ea8961b9aeb9ef4e77eaa84a428b06a00cf4e",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/perf_ioctl/ioctl_powerhal.h": {
+      "blob": "67d45e70cacce1bd0594ca50a8160e559910e264",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/perf_ioctl/perf_ioctl.c": {
+      "blob": "9717cd86b1fcdb106915feefa5b80d5b4a45d03f",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/perf_ioctl/perf_ioctl.h": {
+      "blob": "7c225fe926e4e8c68bb6599f878a8f89e1d1961f",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/perf_ioctl/perf_ioctl_magt.c": {
+      "blob": "32893965f8ff4db88d5cbf8c82427600a06a3a34",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/perf_ioctl/perf_ioctl_magt.h": {
+      "blob": "439c7df9e96463c92eea5a7f4b7a54984d5ea15e",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/powerhal_cpu_ctrl/powerhal_cpu_ctrl.c": {
+      "blob": "5c82b4b28d0cb08e4022c1217a9439bdf5153dbf",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/powerhal_cpu_ctrl/powerhal_cpu_ctrl.h": {
+      "blob": "be960e724bdb8ba96a7f19b131e04f12cca5aaa0",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/powerhal_cpu_ctrl/powerhal_trace_event.h": {
+      "blob": "4e6f1c06e1eb199c3fbf079b4fdb3aec30fdef63",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/rothko_sched_ext/rothko_core_ctl.c": {
+      "blob": "4361b16552602f04097ce94ee0ad18cee0da6d00",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/rothko_sched_ext/rothko_cpuqos.c": {
+      "blob": "291e776feea9ba020fc03187524617d0546c6b56",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/rothko_sched_ext/rothko_sched_ext.h": {
+      "blob": "a6ee10d9f1bd94ebc399c986642540062bd05d6d",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/rothko_sched_ext/rothko_task_turbo.c": {
+      "blob": "5c9c79826ebc83193ba4a13b498610075be7e810",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/performance/rothko_sched_ext/rothko_touch_boost.c": {
+      "blob": "2014de0067e51767252e3962b930c8b70012f668",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/rothko-apusys/Makefile": {
+      "blob": "330aea8ccc0a8dce584d897918b4958f5afbf88a",
+      "mode": "100644"
+    },
+    "drivers/misc/mediatek/rothko-apusys/midware/2.0/rv/mdw_rv_tag.h": {
+      "blob": "66d6431ae6d92308a9e3ad1e8a4b00570f1b6e91",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/Kconfig": {
+      "blob": "6354a6dc60356d3c58d4c3ec447172ef09cbb187",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/Makefile": {
+      "blob": "6d551e8642d6d3b8c212bb9bead9439d7fffe54a",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/rothko_mi_t1_gpio.c": {
+      "blob": "3a8246bfcddb75a2e045f84cba09f0d2fff96692",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/rothko_simtray.c": {
+      "blob": "243cd61ccfae4bfbf0c1eb834fa7a024771fcf53",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/rothko_wifi_gpio.c": {
+      "blob": "d8bb7d3c328eb048e0e3bd1f46a80ebad5a0da7d",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/xiaomi_iorap.c": {
+      "blob": "8624d85a672ab2e38b365258c95ceca05718a9b2",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/xiaomi_metis.c": {
+      "blob": "5137437a725cd2dbf35910f4e835733dc735b3d8",
+      "mode": "100644"
+    },
+    "drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c": {
+      "blob": "1c305f9d88886d45164a1c09836016d9adcabfc2",
+      "mode": "100644"
+    },
+    "drivers/nfc/rothko_thn31/thn31.c": {
+      "blob": "6017ef3597fdb8e44d829d2b8daad5b0b0e6ad0c",
+      "mode": "100644"
+    },
+    "drivers/power/supply/bq27xxx_battery.c": {
+      "blob": "fca01e3e0d8de80ce59b21822303b0d159c98d57",
+      "mode": "100644"
+    },
+    "drivers/power/supply/mt6375-charger.c": {
+      "blob": "ec31ee709f14caacfee922d1b00dcc1443a03e0c",
+      "mode": "100644"
+    },
+    "drivers/power/supply/mtk_battery.c": {
+      "blob": "296897689eb685c11518c40165b6bd22d6459722",
+      "mode": "100755"
+    },
+    "drivers/power/supply/mtk_charger.c": {
+      "blob": "64920434763b64bb3788b5a7ffeb8610c6bdb30e",
+      "mode": "100644"
+    },
+    "drivers/power/supply/rothko_pd_cp.c": {
+      "blob": "7f3710e09667819becd1566dcafb135552b8b869",
+      "mode": "100644"
+    },
+    "drivers/power/supply/rothko_pd_cp.h": {
+      "blob": "4377c38c68916f33f48a674be67b53b09fa185b7",
+      "mode": "100644"
+    },
+    "drivers/soc/mediatek/mtk-mbox.c": {
+      "blob": "cbe8bc0809d9c079e208e0e6a111cdf0603d71f6",
+      "mode": "100755"
+    },
+    "fs/internal.h": {
+      "blob": "9b2b4d11688023a5210cee8d128c4c77e1b74710",
+      "mode": "100644"
+    },
+    "fs/namei.c": {
+      "blob": "f710e890d297b6b73d929d10243e828e22e73ca3",
+      "mode": "100644"
+    },
+    "fs/open.c": {
+      "blob": "0ba0bd4b887139cec97643a9164a6fa827835793",
+      "mode": "100644"
+    },
+    "fs/proc/task_mmu.c": {
+      "blob": "6f95baccf8ee23613e5d1e56c7d4d0a9fefd8b5e",
+      "mode": "100644"
+    },
+    "include/crypto/acompress.h": {
+      "blob": "9eacb9fa375d75a8c1ef62c63d7ae9b40c76a033",
+      "mode": "100644"
+    },
+    "include/crypto/internal/acompress.h": {
+      "blob": "2d97440028ffd7bf3ae1c2c69ebb955c523838bb",
+      "mode": "100644"
+    },
+    "include/crypto/internal/scompress.h": {
+      "blob": "6a2c5f2e90f954153797582fb0c383783690b7a9",
+      "mode": "100644"
+    },
+    "include/linux/memcontrol.h": {
+      "blob": "8d0775a814385164ca39706343f923e854729aee",
+      "mode": "100644"
+    },
+    "include/linux/mm.h": {
+      "blob": "69544df6772685cdfa1e4f10856d0fc39088392c",
+      "mode": "100644"
+    },
+    "include/linux/swap.h": {
+      "blob": "d3f1acf983e6ab52334161e673bcc73b62a9917d",
+      "mode": "100644"
+    },
+    "include/linux/swapops.h": {
+      "blob": "1966b4890d469e5c92f978a17e9bc45f75123865",
+      "mode": "100644"
+    },
+    "include/linux/zsmalloc.h": {
+      "blob": "94bd78d8837ad5aa773c98f541d0b5d23158fc97",
+      "mode": "100644"
+    },
+    "kernel/sched/core.c": {
+      "blob": "23f1d745d44090553a3e41339d1de3873435e43e",
+      "mode": "100644"
+    },
+    "kernel/sched/cpufreq_schedutil.c": {
+      "blob": "156b227ff3b656a63446c35bf3063b45eaee6d12",
+      "mode": "100644"
+    },
+    "kernel/sched/fair.c": {
+      "blob": "19a03bf4301d8087949cb28966b35d3d51542639",
+      "mode": "100644"
+    },
+    "kernel/sched/pelt.c": {
+      "blob": "7f54f734b0d5fb9add9b723129af53ed38a638ce",
+      "mode": "100644"
+    },
+    "kernel/sched/psi.c": {
+      "blob": "d0bed6d2303fa864e425143613f1a641c5392af8",
+      "mode": "100644"
+    },
+    "kernel/sched/sched.h": {
+      "blob": "ea9b954d8ec35ba637591499a95a85f00f14b892",
+      "mode": "100644"
+    },
+    "kernel/sched/syscalls.c": {
+      "blob": "1f2d2184ac7dc9fa67da74e57b3e6520504f5eb2",
+      "mode": "100644"
+    },
+    "kernel/time/tick-sched.c": {
+      "blob": "bdaf83ee79a05ae9e0febf8fbe4b558d824a5c00",
+      "mode": "100644"
+    },
+    "lib/lz4/Makefile": {
+      "blob": "5b42242afaa20deb165d8a2f0b1c0c842dfcdc39",
+      "mode": "100644"
+    },
+    "lib/lz4/lz4_decompress.c": {
+      "blob": "3a2cd9acada4a09ef70a344090d48167c46088a1",
+      "mode": "100644"
+    },
+    "mm/Kconfig": {
+      "blob": "53c046d005123e0ffa2e953abeec5510fa2d44e5",
+      "mode": "100644"
+    },
+    "mm/Makefile": {
+      "blob": "176c85efbe4eae85842fc8cb4aca3a48ccb0da9c",
+      "mode": "100644"
+    },
+    "mm/filemap.c": {
+      "blob": "5146a44480da4cdec4904f9742680c63ded1ba48",
+      "mode": "100644"
+    },
+    "mm/hmm.c": {
+      "blob": "df9b11e1d8ed063a60befc47df3e31ac8fdb5d8f",
+      "mode": "100644"
+    },
+    "mm/huge_memory.c": {
+      "blob": "a29c47c43a50597a903906b56d8ae5d7cf113972",
+      "mode": "100644"
+    },
+    "mm/internal.h": {
+      "blob": "17ec7c8cede35f3da2f0b6e940ccbbf3120eba8b",
+      "mode": "100644"
+    },
+    "mm/madvise.c": {
+      "blob": "569bc5d1e541a645cc62711ecaa413e8b8479fca",
+      "mode": "100644"
+    },
+    "mm/memcontrol.c": {
+      "blob": "4887bd88d4a653fad4c568c7c8e1cebc3455854b",
+      "mode": "100644"
+    },
+    "mm/memory.c": {
+      "blob": "01f9bd387f3b0aded4653c4ab7ea4ac817f01eed",
+      "mode": "100644"
+    },
+    "mm/migrate.c": {
+      "blob": "993f4f4e0a67b0bafd93467bfd1c85da8ce7e921",
+      "mode": "100644"
+    },
+    "mm/mincore.c": {
+      "blob": "629ebb103a57ab835516190fa62e22a36bd13d66",
+      "mode": "100644"
+    },
+    "mm/page_alloc.c": {
+      "blob": "6a835dd1a4982008e2945135a49382dea6bc1dee",
+      "mode": "100644"
+    },
+    "mm/page_io.c": {
+      "blob": "1b253f852593aaa7e9da5b78a275f1346d86a928",
+      "mode": "100644"
+    },
+    "mm/readahead.c": {
+      "blob": "b3ed60aa35c1a04122ab564f1f390ba1a1b33bcb",
+      "mode": "100644"
+    },
+    "mm/rmap.c": {
+      "blob": "1cfdbd4929678fcd20d0e397ddf9ade9ad7370f9",
+      "mode": "100644"
+    },
+    "mm/shmem.c": {
+      "blob": "4142771bfe365471fac981bb4b6f787c6cd29b54",
+      "mode": "100644"
+    },
+    "mm/swap.h": {
+      "blob": "c6bdc5d215934f25beaf1174523189dc36f59151",
+      "mode": "100644"
+    },
+    "mm/swap_state.c": {
+      "blob": "303197919ed0bad5bb3067cfbd581bf893f9a7d0",
+      "mode": "100644"
+    },
+    "mm/swapfile.c": {
+      "blob": "ee10948660d38b846b4101982a07442e08f9b987",
+      "mode": "100644"
+    },
+    "mm/vmscan.c": {
+      "blob": "37262ccb4dc26ea495363c3c3b3430acabbf1a45",
+      "mode": "100644"
+    },
+    "mm/workingset.c": {
+      "blob": "4d668fd89afbb1a0a50d0f921d071d8b97c9137b",
+      "mode": "100644"
+    },
+    "mm/zsmalloc.c": {
+      "blob": "38de8e63116b02a949f08b7c0d79404d45980c6b",
+      "mode": "100644"
+    },
+    "scripts/setlocalversion": {
+      "blob": "d18586c39a89fa203e90116930f3d7dc6baaec42",
+      "mode": "100755"
+    },
+    "tools/testing/selftests/mm/hmm-tests.c": {
+      "blob": "0f917628bfe947de8e8633114642ed00ab49d161",
+      "mode": "100644"
+    }
+  },
+  "repo": "woaphone/android_kernel_xiaomi_rothko",
+  "tree": "e5b93205ed945af994275cc0930509f0d3e72eb0"
+}

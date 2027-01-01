@@ -800,6 +800,60 @@ index 5a17cf6d7cf57f3b3099479b7c3007d333926b7c..974f158c6cd14ad779aa10f372dfbd57
  F:	include/linux/highmem.h
  F:	include/linux/memory.h
  F:	include/linux/mm.h
+diff --git a/arch/arm64/configs/rothko_165_rekernel_defconfig b/arch/arm64/configs/rothko_165_rekernel_defconfig
+index f5fb11e7f439b012a75051fa5c353c2c3569cd72..4d57262f9d3a5040a43bf6f084ac349077d57039 100644
+--- a/arch/arm64/configs/rothko_165_rekernel_defconfig
++++ b/arch/arm64/configs/rothko_165_rekernel_defconfig
+@@ -1,7 +1,7 @@
+ CONFIG_REKERNEL_X=y
+ CONFIG_SECURITY_SELINUX_DEVELOP=y
+ CONFIG_SECURITY_SELINUX_ROTHKO_COMPAT=y
+-CONFIG_ROTHKO_KERNEL_RELEASE="-android14-7-g{GIT_SHA}-rain.buyaowole-woaphone-4k"
++CONFIG_ROTHKO_KERNEL_RELEASE="-CLANNAD-20270101"
+ CONFIG_MT6989_OPP_CAPACITY=y
+ CONFIG_MTK_ROTHKO_THERMAL_INTERFACE=y
+ CONFIG_ROTHKO_CPU_FREQ_GOV_SUGOV_EXT=y
+diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
+index 6d0026a2e2bf4ec89f6f62b3ecf35841dcc28412..528ac9328165252aa3d4be17ff6e62209022773a 100644
+--- a/arch/arm64/configs/rothko_gki.fragment
++++ b/arch/arm64/configs/rothko_gki.fragment
+@@ -1,7 +1,7 @@
+ # MT6989 / rothko, 4 KiB pages on the Android 17 common kernel.
+ CONFIG_ARCH_MEDIATEK=y
+ CONFIG_ROTHKO_PSTORE_LEGACY_PMSG_LAYOUT=y
+-CONFIG_LOCALVERSION="-woaphone-rothko-4k"
++CONFIG_LOCALVERSION="-CLANNAD-20270101"
+ # ARCH_MEDIATEK also enables these unrelated MT8196 modules by default.
+ # CONFIG_COMMON_CLK_MT8196_MFGCFG is not set
+ # CONFIG_COMMON_CLK_MT8196_MMSYS is not set
+@@ -86,12 +86,22 @@ CONFIG_MTK_ROTHKO_LPM=y
+ # The stock cgroups.json mounts the memory controller under /dev/memcg.
+ CONFIG_MEMCG_V1=y
+ 
+-# The stock PerfInit service expects zram0 on the single-boot test image.
+-# Enable LZ4HC backend (fast decompression + higher ratio for multi-comp) and
++# MEMCOMP replaces zram: mm/Kconfig requires MEMCOMP to depend on ZRAM=n,
++# SWAP=y and !ZSWAP.  ZRAM is built as a module (m) by gki_defconfig, so the
++# fragment must explicitly turn it off; removing the fragment lines is not
++# enough because that would inherit CONFIG_ZRAM=m.
++# NOTE: the stock PerfInit service expects zram0 on the single-boot test
++# image; there is no /dev/zram0 with MEMCOMP and userspace swap setup must be
++# handled by memcomp (see README).
++# CONFIG_ZRAM is not set
++# CONFIG_ZSWAP is not set
++CONFIG_SWAP=y
++# LZ4KDS uses the LZ4KD page codec plus matched immutable streams.
++CONFIG_CRYPTO_ZSTD=y
++CONFIG_CRYPTO_LZ4KD=y
++CONFIG_MEMCOMP=y
++CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4kds"
+ # ZSMALLOC_CHAIN_SIZE=16 (reduces 4K zspage internal fragmentation from 5.7%/1.4% to 0.46%).
+-CONFIG_ZRAM=y
+-CONFIG_ZRAM_DEF_COMP_LZ4=y
+-CONFIG_ZRAM_BACKEND_LZ4HC=y
+ CONFIG_ZSMALLOC_CHAIN_SIZE=16
+ 
+ # Rebuilt peripheral and native GT9916 touch input paths.
 diff --git a/crypto/Kconfig b/crypto/Kconfig
 index 3441a3d58a80d98ac032857d54d88b8cc6f26aeb..21af1fa3c64e69406554def9ae36316b6d59bd86 100644
 --- a/crypto/Kconfig
@@ -2396,907 +2450,6 @@ index 0000000000000000000000000000000000000000..63b62f044ba14d0f6a97ed094022ce21
 +}
 +
 +#endif /* _LZ4KD_PRIVATE_H */
-diff --git a/drivers/misc/xiaomi_nodes/dynamic_readahead.c b/drivers/misc/xiaomi_nodes/dynamic_readahead.c
-new file mode 100644
-index 0000000000000000000000000000000000000000..751acd603c73147f7674e47cbe6be7ec07343625
---- /dev/null
-+++ b/drivers/misc/xiaomi_nodes/dynamic_readahead.c
-@@ -0,0 +1,191 @@
-+// SPDX-License-Identifier: GPL-2.0-only
-+/*
-+ * Copyright (C) 2020-2022 Oplus. All rights reserved.
-+ * Adapted from klarnet2009/dada-closed-modules 3c6328d3485a,
-+ * ported/dynamic_readahead/dynamic_readahead.c. 6.18 / MT6989.
-+ */
-+#include <linux/bitmap.h>
-+#include <linux/cgroup.h>
-+#include <linux/cred.h>
-+#include <linux/fs.h>
-+#include <linux/magic.h>
-+#include <linux/mm.h>
-+#include <linux/module.h>
-+#include <linux/pagemap.h>
-+#include <linux/rothko_os4.h>
-+#include <linux/sched.h>
-+#include <linux/sched/rt.h>
-+#include <linux/vmstat.h>
-+#include <trace/hooks/mm.h>
-+
-+#define FA_UID_BASE	10000U
-+#define FA_UID_COUNT	512U
-+
-+static bool enable __read_mostly = true;
-+static bool ra_close_large_folio_enable __read_mostly = true;
-+static bool ra_ready __read_mostly;
-+static DECLARE_BITMAP(fault_around_bitmap, FA_UID_COUNT);
-+static bool have_exclusions __read_mostly;
-+static atomic64_t ra_cuts = ATOMIC64_INIT(0);
-+static atomic64_t mmap_cuts = ATOMIC64_INIT(0);
-+static atomic64_t fa_skips = ATOMIC64_INIT(0);
-+static atomic64_t erofs_skips = ATOMIC64_INIT(0);
-+
-+static bool pressure_background(void)
-+{
-+	struct cgroup *group;
-+	struct zone *zone;
-+	unsigned long high = 0;
-+	char name[sizeof("background") + 1];
-+	int len;
-+
-+	if (!READ_ONCE(ra_ready) || !READ_ONCE(enable) ||
-+	    READ_ONCE(current->policy) != SCHED_NORMAL ||
-+	    (current->flags & PF_KTHREAD) || rt_task(current))
-+		return false;
-+	for_each_populated_zone(zone)
-+		high += high_wmark_pages(zone);
-+	if (global_zone_page_state(NR_FREE_PAGES) >= high)
-+		return false;
-+
-+	rcu_read_lock();
-+	group = task_cgroup(current, cpuset_cgrp_id);
-+	len = cgroup_name(group, name, sizeof(name));
-+	rcu_read_unlock();
-+	return len == sizeof("background") - 1 && !strcmp(name, "background");
-+}
-+
-+unsigned long rothko_ra_cap(unsigned long window, unsigned long limit,
-+			    unsigned long requested)
-+{
-+	if (!requested || limit != window || limit <= 8 ||
-+	    requested >= limit || !pressure_background())
-+		return limit;
-+	atomic64_inc(&ra_cuts);
-+	return max(requested, max(8UL, limit / 2));
-+}
-+
-+/* Only shrink a default window containing the fault. Keep the VMA lower
-+ * bound and any existing end boundary, including near offset zero.
-+ */
-+static void adjust_readaround(void *unused, unsigned int pages, pgoff_t offset,
-+			      pgoff_t *start, unsigned int *size, unsigned int *async)
-+{
-+	unsigned int half;
-+	pgoff_t shift;
-+
-+	if (pages <= 8 || *size != pages || *async != pages / 4 ||
-+	    offset < *start || offset - *start >= pages || !pressure_background())
-+		return;
-+	half = max(8U, pages / 2);
-+	shift = offset - *start;
-+	shift -= min_t(pgoff_t, shift, half / 2);
-+	*start += min_t(pgoff_t, shift, pages - half);
-+	*size = half;
-+	*async = half / 4;
-+	atomic64_inc(&mmap_cuts);
-+}
-+
-+static void erofs_bypass(void *unused, struct readahead_control *rac,
-+			 struct file_ra_state *ra, int order, gfp_t *gfp, bool *bypass)
-+{
-+	if (!READ_ONCE(ra_ready) || !READ_ONCE(enable) ||
-+	    !READ_ONCE(ra_close_large_folio_enable) || *bypass)
-+		return;
-+	if (rac->mapping->host->i_sb->s_magic == EROFS_SUPER_MAGIC_V1) {
-+		*bypass = true;
-+		atomic64_inc(&erofs_skips);
-+	}
-+}
-+
-+/* Keep the owner's 512 app slots distinct from system and work-profile
-+ * UIDs. Do not enable fault-around if another policy disabled it.
-+ */
-+static void adjust_fault_around(void *unused, struct vm_fault *vmf, bool *around)
-+{
-+	u32 uid;
-+
-+	if (!READ_ONCE(have_exclusions) || !READ_ONCE(enable) ||
-+	    !READ_ONCE(ra_ready) || !*around)
-+		return;
-+	uid = __kuid_val(current_uid());
-+	if (uid >= FA_UID_BASE && uid - FA_UID_BASE < FA_UID_COUNT &&
-+	    test_bit(uid - FA_UID_BASE, fault_around_bitmap)) {
-+		*around = false;
-+		atomic64_inc(&fa_skips);
-+	}
-+}
-+
-+static int fa_set(const char *val, const struct kernel_param *kp)
-+{
-+	unsigned int uid, i;
-+	int ret = kstrtouint(val, 10, &uid);
-+
-+	if (ret)
-+		return ret;
-+	if (!uid) {
-+		WRITE_ONCE(have_exclusions, false);
-+		for (i = 0; i < FA_UID_COUNT; i++)
-+			clear_bit(i, fault_around_bitmap);
-+		return 0;
-+	}
-+	if (uid < FA_UID_BASE)
-+		return -EINVAL;
-+	if (uid - FA_UID_BASE >= FA_UID_COUNT)
-+		return -ENOSPC;
-+	set_bit(uid - FA_UID_BASE, fault_around_bitmap);
-+	WRITE_ONCE(have_exclusions, true);
-+	return 0;
-+}
-+
-+static int fa_get(char *buf, const struct kernel_param *kp)
-+{
-+	unsigned int i;
-+	int len = 0;
-+
-+	for (i = 0; i < FA_UID_COUNT; i++)
-+		if (test_bit(i, fault_around_bitmap))
-+			len += scnprintf(buf + len, PAGE_SIZE - len, "%u\n", FA_UID_BASE + i);
-+	return len;
-+}
-+
-+static int ra_stats_get(char *buf, const struct kernel_param *kp)
-+{
-+	return scnprintf(buf, PAGE_SIZE,
-+			 "ready=%u read_cuts=%lld mmap_cuts=%lld fault_skips=%lld erofs_skips=%lld\n",
-+			 READ_ONCE(ra_ready), (long long)atomic64_read(&ra_cuts),
-+			 (long long)atomic64_read(&mmap_cuts), (long long)atomic64_read(&fa_skips),
-+			 (long long)atomic64_read(&erofs_skips));
-+}
-+
-+static const struct kernel_param_ops fa_ops = { .set = fa_set, .get = fa_get };
-+static const struct kernel_param_ops ra_stats_ops = { .get = ra_stats_get };
-+module_param(enable, bool, 0600);
-+module_param(ra_close_large_folio_enable, bool, 0600);
-+module_param_cb(fault_around, &fa_ops, NULL, 0600);
-+module_param_cb(stats, &ra_stats_ops, NULL, 0400);
-+
-+static int __init rothko_dynamic_ra_init(void)
-+{
-+	int ret;
-+
-+	ret = register_trace_android_vh_tune_mmap_readaround(adjust_readaround, NULL);
-+	if (ret)
-+		return ret;
-+	ret = register_trace_android_vh_page_cache_ra_order_bypass(erofs_bypass, NULL);
-+	if (ret)
-+		goto drop_mmap;
-+	ret = register_trace_android_vh_should_fault_around(adjust_fault_around, NULL);
-+	if (ret)
-+		goto drop_erofs;
-+	WRITE_ONCE(ra_ready, true);
-+	return 0;
-+
-+drop_erofs:
-+	unregister_trace_android_vh_page_cache_ra_order_bypass(erofs_bypass, NULL);
-+drop_mmap:
-+	unregister_trace_android_vh_tune_mmap_readaround(adjust_readaround, NULL);
-+	return ret;
-+}
-+late_initcall(rothko_dynamic_ra_init);
-+MODULE_LICENSE("GPL");
-diff --git a/drivers/misc/xiaomi_nodes/mi_kernel_monitor.c b/drivers/misc/xiaomi_nodes/mi_kernel_monitor.c
-new file mode 100644
-index 0000000000000000000000000000000000000000..d0dbc9b563b7e5c4aa536ba63c004b9a5278579c
---- /dev/null
-+++ b/drivers/misc/xiaomi_nodes/mi_kernel_monitor.c
-@@ -0,0 +1,196 @@
-+// SPDX-License-Identifier: GPL-2.0-only
-+/*
-+ * Memory portion of mi_kernel_monitor, based on MiCode
-+ * Xiaomi_Kernel_OpenSource 9e766bdbc268, drivers/xiaomi/mi_kernel_monitor/mm/mem.c.
-+ * Local monotonic timestamps avoid sharing vendor hook storage. No per-task
-+ * allocations, task pointers, user data or stack traces are retained.
-+ */
-+#include <linux/fs.h>
-+#include <linux/init.h>
-+#include <linux/kernel.h>
-+#include <linux/ktime.h>
-+#include <linux/module.h>
-+#include <linux/proc_fs.h>
-+#include <linux/rothko_metis.h>
-+#include <linux/rothko_os4.h>
-+#include <linux/sched/rt.h>
-+#include <linux/seq_file.h>
-+#include <linux/spinlock.h>
-+#include <linux/timekeeping.h>
-+#include <linux/uaccess.h>
-+
-+enum trace_mem_class { TM_VIP, TM_RT, TM_OTH, TM_CLASSES };
-+static const char * const tm_groups[] = { "vip", "rt", "oth" };
-+static const char * const tm_names[] = {
-+	"direct_reclaim", "slowpath_alloc", "swapin", "swap_writepage"
-+};
-+static const char * const tm_suffix[] = {
-+	"min_cnt", "l_cnt", "m_cnt", "h_cnt", "f_cnt", "avg_ms", "avg_us", "max_ms"
-+};
-+
-+struct tm_record {
-+	u64 count[5], total_us, max_us;
-+};
-+
-+static struct tm_record tm_records[TM_CLASSES][ROTHKO_MEM_OPS];
-+static DEFINE_RAW_SPINLOCK(tm_lock);
-+static atomic64_t tm_wakes = ATOMIC64_INIT(0);
-+static atomic64_t tm_misses = ATOMIC64_INIT(0);
-+static bool tm_ready __read_mostly;
-+static bool tm_enabled __read_mostly = true;
-+module_param_named(enabled, tm_enabled, bool, 0600);
-+
-+static int tm_class(void)
-+{
-+#ifdef ROTHKO_TASK_POLICY
-+	if (READ_ONCE(metis_vip(current)) ||
-+	    (READ_ONCE(metis_fbt(current)) & (METIS_VIP | METIS_VVIP)))
-+		return TM_VIP;
-+#endif
-+	return rt_task(current) ? TM_RT : TM_OTH;
-+}
-+
-+static void tm_update(struct tm_record *r, u64 us)
-+{
-+	unsigned int bin = (us >= 1000) + (us >= 8000) +
-+			   (us >= 15000) + (us >= 30000);
-+
-+	r->count[bin]++;
-+	r->total_us += us;
-+	r->max_us = max(r->max_us, us);
-+}
-+
-+u64 rothko_mem_start(void)
-+{
-+	return READ_ONCE(tm_ready) && READ_ONCE(tm_enabled) ? ktime_get_ns() : 0;
-+}
-+
-+void rothko_mem_finish(enum rothko_mem_op op, u64 start)
-+{
-+	unsigned long flags;
-+	u64 end;
-+
-+	if (!start || !READ_ONCE(tm_enabled))
-+		return;
-+	end = ktime_get_ns();
-+	if (end < start)
-+		return;
-+	if (!raw_spin_trylock_irqsave(&tm_lock, flags)) {
-+		atomic64_inc(&tm_misses);
-+		return;
-+	}
-+	tm_update(&tm_records[tm_class()][op], (end - start) / NSEC_PER_USEC);
-+	raw_spin_unlock_irqrestore(&tm_lock, flags);
-+}
-+
-+void rothko_mem_wakeup(void)
-+{
-+	if (READ_ONCE(tm_ready) && READ_ONCE(tm_enabled))
-+		atomic64_inc(&tm_wakes);
-+}
-+
-+static int tm_lat_show(struct seq_file *m, void *unused)
-+{
-+	u64 totals[ROTHKO_MEM_OPS] = {};
-+	unsigned long flags;
-+	int i, j, k;
-+
-+	for (i = 0; i < TM_CLASSES; i++) {
-+		for (j = 0; j < ROTHKO_MEM_OPS; j++) {
-+			struct tm_record r;
-+			char key[64];
-+			u64 n = 0, data[ARRAY_SIZE(tm_suffix)];
-+
-+			raw_spin_lock_irqsave(&tm_lock, flags);
-+			r = tm_records[i][j];
-+			raw_spin_unlock_irqrestore(&tm_lock, flags);
-+			for (k = 0; k < 5; k++) {
-+				data[k] = r.count[k];
-+				n += r.count[k];
-+			}
-+			totals[j] += n;
-+			data[6] = n ? r.total_us / n : 0;
-+			data[5] = data[6] / 1000;
-+			data[7] = r.max_us / 1000;
-+			for (k = 0; k < ARRAY_SIZE(tm_suffix); k++) {
-+				scnprintf(key, sizeof(key), "%s_%s_lat_%s",
-+					  tm_groups[i], tm_names[j], tm_suffix[k]);
-+				seq_printf(m, "%-32s: %llu\n", key, data[k]);
-+			}
-+		}
-+	}
-+	seq_printf(m, "%-32s: %lld\n", "kswapd_cnt", (long long)atomic64_read(&tm_wakes));
-+	seq_printf(m, "%-32s: %llu\n", "direct_reclaim_cnt", totals[ROTHKO_MEM_DIRECT]);
-+	seq_printf(m, "%-32s: %llu\n", "slowpath_cnt", totals[ROTHKO_MEM_SLOW]);
-+	seq_printf(m, "%-32s: %llu\n", "swapin_cnt", totals[ROTHKO_MEM_IN]);
-+	seq_printf(m, "%-32s: %llu\n", "swap_writepage_cnt", totals[ROTHKO_MEM_OUT]);
-+	seq_printf(m, "%-32s: %lld\n", "dropped_cnt", (long long)atomic64_read(&tm_misses));
-+	return 0;
-+}
-+
-+static ssize_t tm_enable_read(struct file *file, char __user *buf, size_t count,
-+			      loff_t *ppos)
-+{
-+	return simple_read_from_buffer(buf, count, ppos,
-+				       READ_ONCE(tm_enabled) ? "1\n" : "0\n", 2);
-+}
-+
-+static ssize_t tm_enable_write(struct file *file, const char __user *buf,
-+			       size_t count, loff_t *ppos)
-+{
-+	bool on;
-+	int ret = kstrtobool_from_user(buf, count, &on);
-+
-+	if (ret)
-+		return ret;
-+	WRITE_ONCE(tm_enabled, on);
-+	return count;
-+}
-+
-+static ssize_t tm_reset_write(struct file *file, const char __user *buf,
-+			      size_t count, loff_t *ppos)
-+{
-+	unsigned long flags;
-+	bool reset;
-+	int ret = kstrtobool_from_user(buf, count, &reset);
-+
-+	if (ret)
-+		return ret;
-+	if (reset) {
-+		raw_spin_lock_irqsave(&tm_lock, flags);
-+		memset(tm_records, 0, sizeof(tm_records));
-+		atomic64_set(&tm_wakes, 0);
-+		atomic64_set(&tm_misses, 0);
-+		raw_spin_unlock_irqrestore(&tm_lock, flags);
-+	}
-+	return count;
-+}
-+
-+static const struct proc_ops tm_enable_ops = {
-+	.proc_read = tm_enable_read,
-+	.proc_write = tm_enable_write,
-+	.proc_lseek = default_llseek,
-+};
-+static const struct proc_ops tm_reset_ops = {
-+	.proc_write = tm_reset_write,
-+};
-+
-+static int __init rothko_trace_mem_init(void)
-+{
-+	struct proc_dir_entry *root, *dir;
-+
-+	root = proc_mkdir("mi_kernel", NULL);
-+	if (!root)
-+		return -ENOMEM;
-+	dir = proc_mkdir("trace_mem", root);
-+	if (!dir || !proc_create_single("lat_info", 0444, dir, tm_lat_show) ||
-+	    !proc_create("enable", 0600, dir, &tm_enable_ops) ||
-+	    !proc_create("reset", 0200, dir, &tm_reset_ops)) {
-+		proc_remove(root);
-+		return -ENOMEM;
-+	}
-+	WRITE_ONCE(tm_ready, true);
-+	return 0;
-+}
-+late_initcall(rothko_trace_mem_init);
-+MODULE_LICENSE("GPL");
-diff --git a/drivers/misc/xiaomi_nodes/perf_actuator.c b/drivers/misc/xiaomi_nodes/perf_actuator.c
-new file mode 100644
-index 0000000000000000000000000000000000000000..f46d40ea7f09907d47688e8e128292f4e9ab80d4
---- /dev/null
-+++ b/drivers/misc/xiaomi_nodes/perf_actuator.c
-@@ -0,0 +1,264 @@
-+// SPDX-License-Identifier: GPL-2.0-only
-+/*
-+ * CLANNAD / MT6989 related-thread groups. Commands from MiCode's
-+ * drivers/mihw/include/perf_actuator.h and klarnet2009/dada-closed-modules
-+ * (3c6328d3485a, ported/rtg/rtg.h and ported/perf_actuator/pa_main.c).
-+ * Native kernel types only. No WALT layout, vendor task storage or QoS votes.
-+ */
-+#include <linux/capability.h>
-+#include <linux/compat.h>
-+#include <linux/cpumask.h>
-+#include <linux/fs.h>
-+#include <linux/hash.h>
-+#include <linux/ioctl.h>
-+#include <linux/miscdevice.h>
-+#include <linux/module.h>
-+#include <linux/rothko_os4.h>
-+#include <linux/sched.h>
-+#include <linux/sched/task.h>
-+#include <linux/sched/signal.h>
-+#include <linux/spinlock.h>
-+#include <linux/uaccess.h>
-+struct rq;
-+struct cfs_rq;
-+#include <trace/hooks/sched.h>
-+
-+#define RTG_GROUPS	20
-+#define RTG_BATCH	15
-+#define RTG_BITS	6
-+#define RTG_WAYS	8
-+
-+struct rtg_task_arg { s32 pid, group; };
-+struct rtg_array_arg { s32 group; u32 nr; s32 pid[RTG_BATCH]; };
-+struct rtg_group_arg { s32 group; u32 value; };
-+
-+#define RTG_TASK	_IOW('x', 2, struct rtg_task_arg)
-+#define RTG_ARRAY	_IOW('x', 0x25, struct rtg_array_arg)
-+#define RTG_CPUS	_IOW('x', 3, struct rtg_group_arg)
-+#define RTG_UTIL	_IOW('x', 4, struct rtg_group_arg)
-+#define RTG_CLEAR	_IOW('x', 7, u32)
-+
-+struct rtg_slot {
-+	/* Opaque identity, removed in free_task() before storage is reused. */
-+	struct task_struct *task;
-+	u32 group;
-+};
-+
-+static struct rtg_slot rtg_table[1U << RTG_BITS][RTG_WAYS];
-+static struct {
-+	u32 mask, util;
-+} rtg_groups[RTG_GROUPS];
-+
-+static DEFINE_RAW_SPINLOCK(rtg_lock);
-+unsigned int rothko_rtg_members;
-+static bool enabled __read_mostly = true;
-+module_param(enabled, bool, 0600);
-+module_param_named(members, rothko_rtg_members, uint, 0400);
-+
-+static bool rtg_valid(u32 group)
-+{
-+	return group > 1 && group < RTG_GROUPS;
-+}
-+
-+/* With rtg_lock held, prefer an existing slot over a free one. */
-+static struct rtg_slot *rtg_find(struct task_struct *p, bool insert)
-+{
-+	struct rtg_slot *bucket = rtg_table[hash_ptr(p, RTG_BITS)];
-+	struct rtg_slot *free = NULL;
-+	unsigned int i;
-+
-+	for (i = 0; i < RTG_WAYS; i++) {
-+		if (bucket[i].task == p)
-+			return &bucket[i];
-+		if (insert && !bucket[i].task)
-+			free = &bucket[i];
-+	}
-+	return free;
-+}
-+
-+static void rtg_set(struct rtg_slot *slot, struct task_struct *p, u32 group)
-+{
-+	if (!slot->task && group)
-+		WRITE_ONCE(rothko_rtg_members, rothko_rtg_members + 1);
-+	else if (slot->task && !group)
-+		WRITE_ONCE(rothko_rtg_members, rothko_rtg_members - 1);
-+	slot->task = group ? p : NULL;
-+	slot->group = group;
-+}
-+
-+static void rtg_free_task(void *unused, struct task_struct *p)
-+{
-+	struct rtg_slot *slot;
-+	unsigned long flags;
-+
-+	if (likely(!READ_ONCE(rothko_rtg_members)))
-+		return;
-+	raw_spin_lock_irqsave(&rtg_lock, flags);
-+	slot = rtg_find(p, false);
-+	if (slot)
-+		rtg_set(slot, NULL, 0);
-+	raw_spin_unlock_irqrestore(&rtg_lock, flags);
-+}
-+
-+/* The wakeup path cannot wait for an ioctl. A miss is ordinary scheduling. */
-+bool rothko_rtg_preference(struct task_struct *p, u32 *mask, u32 *util)
-+{
-+	struct rtg_slot *slot;
-+	unsigned long flags;
-+	bool found = false;
-+
-+	if (!READ_ONCE(enabled) || !raw_spin_trylock_irqsave(&rtg_lock, flags))
-+		return false;
-+	slot = rtg_find(p, false);
-+	if (slot) {
-+		*mask = rtg_groups[slot->group].mask;
-+		*util = rtg_groups[slot->group].util;
-+		found = *mask || *util;
-+	}
-+	raw_spin_unlock_irqrestore(&rtg_lock, flags);
-+	return found;
-+}
-+
-+/* Pin every task before lock acquisition. A full hash bucket, bad PID, or
-+ * disappearing task must not leave a partially applied multi-task command.
-+ */
-+static int rtg_assign(s32 group, const s32 *pids, u32 nr)
-+{
-+	struct task_struct *tasks[RTG_BATCH] = { };
-+	struct rtg_slot *changed[RTG_BATCH] = { };
-+	u32 old[RTG_BATCH] = { };
-+	unsigned long flags;
-+	unsigned int i, j;
-+	int ret = 0;
-+
-+	if ((group && !rtg_valid(group)) || !nr || nr > RTG_BATCH)
-+		return -EINVAL;
-+	for (i = 0; i < nr; i++) {
-+		if (pids[i] <= 0) {
-+			ret = -EINVAL;
-+			goto release;
-+		}
-+		tasks[i] = find_get_task_by_vpid(pids[i]);
-+		if (!tasks[i]) {
-+			ret = -ESRCH;
-+			goto release;
-+		}
-+		if (READ_ONCE(tasks[i]->flags) & (PF_KTHREAD | PF_EXITING)) {
-+			ret = -EINVAL;
-+			goto release;
-+		}
-+	}
-+	raw_spin_lock_irqsave(&rtg_lock, flags);
-+	for (i = 0; i < nr; i++) {
-+		struct rtg_slot *slot = rtg_find(tasks[i], group != 0);
-+
-+		if (!slot) {
-+			if (!group)
-+				continue;
-+			ret = -ENOSPC;
-+			while (i) {
-+				i--;
-+				rtg_set(changed[i], tasks[i], old[i]);
-+			}
-+			break;
-+		}
-+		changed[i] = slot;
-+		old[i] = slot->group;
-+		rtg_set(slot, tasks[i], group);
-+	}
-+	raw_spin_unlock_irqrestore(&rtg_lock, flags);
-+release:
-+	for (j = 0; j < nr; j++)
-+		if (tasks[j])
-+			put_task_struct(tasks[j]);
-+	return ret;
-+}
-+
-+static int rtg_configure(unsigned int cmd, u32 group, u32 value)
-+{
-+	unsigned long flags;
-+	unsigned int i, j;
-+
-+	if (!rtg_valid(group))
-+		return -EINVAL;
-+	if (cmd == RTG_CPUS && (value & ~(u32)cpumask_bits(cpu_possible_mask)[0]))
-+		return -EINVAL;
-+	raw_spin_lock_irqsave(&rtg_lock, flags);
-+	if (cmd == RTG_CPUS) {
-+		rtg_groups[group].mask = value;
-+	} else if (cmd == RTG_UTIL) {
-+		rtg_groups[group].util = min(value, 1024U);
-+	} else {
-+		for (i = 0; i < ARRAY_SIZE(rtg_table); i++)
-+			for (j = 0; j < RTG_WAYS; j++)
-+				if (rtg_table[i][j].group == group)
-+					rtg_set(&rtg_table[i][j], NULL, 0);
-+		rtg_groups[group].mask = 0;
-+		rtg_groups[group].util = 0;
-+	}
-+	raw_spin_unlock_irqrestore(&rtg_lock, flags);
-+	return 0;
-+}
-+
-+static long rtg_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
-+{
-+	void __user *ptr = (void __user *)arg;
-+	struct rtg_array_arg array;
-+	struct rtg_task_arg task;
-+	struct rtg_group_arg config;
-+	u32 group;
-+
-+	if (!capable(CAP_SYS_NICE))
-+		return -EPERM;
-+	switch (cmd) {
-+	case RTG_TASK:
-+		if (copy_from_user(&task, ptr, sizeof(task)))
-+			return -EFAULT;
-+		return rtg_assign(task.group, &task.pid, 1);
-+	case RTG_ARRAY:
-+		if (copy_from_user(&array, ptr, sizeof(array)))
-+			return -EFAULT;
-+		return rtg_assign(array.group, array.pid, array.nr);
-+	case RTG_CPUS:
-+	case RTG_UTIL:
-+		if (copy_from_user(&config, ptr, sizeof(config)))
-+			return -EFAULT;
-+		return rtg_configure(cmd, config.group, config.value);
-+	case RTG_CLEAR:
-+		if (get_user(group, (u32 __user *)ptr))
-+			return -EFAULT;
-+		return rtg_configure(cmd, group, 0);
-+	default:
-+		return -ENOTTY;
-+	}
-+}
-+
-+static const struct file_operations rtg_fops = {
-+	.owner = THIS_MODULE,
-+	.unlocked_ioctl = rtg_ioctl,
-+#ifdef CONFIG_COMPAT
-+	.compat_ioctl = compat_ptr_ioctl,
-+#endif
-+};
-+
-+static struct miscdevice rtg_device = {
-+	.minor = MISC_DYNAMIC_MINOR,
-+	.name = "xr_perf_actuator",
-+	.fops = &rtg_fops,
-+	.mode = 0600,
-+};
-+
-+static int __init rothko_rtg_init(void)
-+{
-+	int ret;
-+
-+	ret = register_trace_android_vh_free_task(rtg_free_task, NULL);
-+	if (ret)
-+		return ret;
-+	ret = misc_register(&rtg_device);
-+	if (ret)
-+		unregister_trace_android_vh_free_task(rtg_free_task, NULL);
-+	return ret;
-+}
-+late_initcall(rothko_rtg_init);
-+MODULE_LICENSE("GPL");
-\ No newline at end of file
-diff --git a/drivers/misc/xiaomi_nodes/unionpower.c b/drivers/misc/xiaomi_nodes/unionpower.c
-new file mode 100644
-index 0000000000000000000000000000000000000000..63e1b0939bdde3de60381d775c6725f2803d61b6
---- /dev/null
-+++ b/drivers/misc/xiaomi_nodes/unionpower.c
-@@ -0,0 +1,225 @@
-+// SPDX-License-Identifier: GPL-2.0-only
-+/*
-+ * Copyright (C) 2024 Xiaomi Inc.
-+ * MiCode bixi-v-oss drivers/mihw/unionpower, adapted for rothko.
-+ * Bounded five-frame histories, no per-frame allocations or permanent thread.
-+ */
-+#include <linux/compat.h>
-+#include <linux/cred.h>
-+#include <linux/init.h>
-+#include <linux/jiffies.h>
-+#include <linux/kernel.h>
-+#include <linux/kobject.h>
-+#include <linux/module.h>
-+#include <linux/mutex.h>
-+#include <linux/proc_fs.h>
-+#include <linux/sched.h>
-+#include <linux/sysfs.h>
-+#include <linux/time64.h>
-+#include <linux/uaccess.h>
-+#include <linux/workqueue.h>
-+
-+struct mi_frame_msg {
-+	__u32 pid, start;
-+	__u64 frame_time, frame_id;
-+	__s64 frame_interval;
-+	struct timespec64 current_timespec;
-+};
-+#define BUFFER_QUEUE _IOW('g', 1, struct mi_frame_msg)
-+#define BUFFER_VSYNC _IOW('g', 5, struct mi_frame_msg)
-+static_assert(sizeof(struct mi_frame_msg) == 48);
-+
-+struct mi_frame {
-+	u64 id;
-+	s64 ts, interval;
-+	bool valid;
-+};
-+struct mi_stream {
-+	struct mi_frame frames[5];
-+	unsigned int next, good;
-+	unsigned long expires, last_queue;
-+	pid_t pid, tgid;
-+	bool jank;
-+};
-+static struct mi_stream streams[16];
-+static DEFINE_MUTEX(frame_lock);
-+static struct kobject *mi_up;
-+static bool frame_jank;
-+static bool monitor = true;
-+module_param_named(FRAME_MONITOR_ENABLE, monitor, bool, 0644);
-+static u64 queues, late_frames, vsyncs;
-+
-+static void mi_frame_expire(struct work_struct *work);
-+static DECLARE_DELAYED_WORK(expiry, mi_frame_expire);
-+
-+static void mi_frame_refresh(void)
-+{
-+	unsigned long now = jiffies, delay = HZ;
-+	bool jank = false;
-+	int i;
-+
-+	for (i = 0; i < ARRAY_SIZE(streams); i++) {
-+		struct mi_stream *s = &streams[i];
-+
-+		if (!s->pid)
-+			continue;
-+		if (time_after_eq(now, s->expires) || !READ_ONCE(monitor)) {
-+			memset(s, 0, sizeof(*s));
-+			continue;
-+		}
-+		if (s->jank && time_after_eq(now, s->last_queue + msecs_to_jiffies(100)))
-+			s->jank = false;
-+		if (s->jank) {
-+			jank = true;
-+			delay = min(delay, s->last_queue + msecs_to_jiffies(100) - now);
-+		}
-+	}
-+	if (jank)
-+		mod_delayed_work(system_wq, &expiry, delay);
-+	if (frame_jank != jank) {
-+		WRITE_ONCE(frame_jank, jank);
-+		sysfs_notify(mi_up, NULL, "frame_jank");
-+	}
-+}
-+
-+static void mi_frame_expire(struct work_struct *work)
-+{
-+	mutex_lock(&frame_lock);
-+	mi_frame_refresh();
-+	mutex_unlock(&frame_lock);
-+}
-+
-+static long mi_union_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
-+{
-+	struct mi_frame_msg msg;
-+	struct mi_stream *s = NULL, *unused = NULL;
-+	struct mi_frame *frame;
-+	s64 ts;
-+	int i;
-+
-+	if (cmd != BUFFER_VSYNC && cmd != BUFFER_QUEUE)
-+		return -ENOTTY;
-+	if (!READ_ONCE(monitor))
-+		return 0;
-+	if (copy_from_user(&msg, (void __user *)arg, sizeof(msg)))
-+		return -EFAULT;
-+	if (!msg.pid || msg.pid > INT_MAX || !timespec64_valid_strict(&msg.current_timespec))
-+		return -EINVAL;
-+	if (cmd == BUFFER_VSYNC) {
-+		if (current->pid != msg.pid)
-+			return -EPERM;
-+		if (msg.frame_interval < 3000000 || msg.frame_interval > 100000000)
-+			return -ERANGE;
-+	}
-+	ts = timespec64_to_ns(&msg.current_timespec);
-+	mutex_lock(&frame_lock);
-+	for (i = 0; i < ARRAY_SIZE(streams); i++) {
-+		struct mi_stream *p = &streams[i];
-+
-+		if (!p->pid || time_after_eq(jiffies, p->expires)) {
-+			unused = p;
-+			continue;
-+		}
-+		if (current->tgid != p->tgid)
-+			continue;
-+		if (p->pid == msg.pid || (cmd == BUFFER_QUEUE && msg.pid == current->pid)) {
-+			s = p;
-+			if (p->pid == msg.pid)
-+				break;
-+		}
-+	}
-+	if (!s && unused && cmd == BUFFER_VSYNC) {
-+		s = unused;
-+		memset(s, 0, sizeof(*s));
-+		s->pid = msg.pid;
-+		s->tgid = current->tgid;
-+	}
-+	if (!s)
-+		goto out;
-+	if (cmd == BUFFER_VSYNC) {
-+		frame = &s->frames[s->next];
-+		s->next = (s->next + 1) % ARRAY_SIZE(s->frames);
-+		*frame = (struct mi_frame){ msg.frame_id, ts, msg.frame_interval, true };
-+		vsyncs++;
-+	} else {
-+		for (i = 0; i < ARRAY_SIZE(s->frames); i++) {
-+			frame = &s->frames[i];
-+			if (!frame->valid || frame->id != msg.frame_id || ts < frame->ts)
-+				continue;
-+			frame->valid = false;
-+			s->last_queue = jiffies;
-+			queues++;
-+			if (ts - frame->ts >= frame->interval) {
-+				s->jank = true;
-+				s->good = 0;
-+				late_frames++;
-+			} else if (s->jank && ++s->good >= 3) {
-+				s->jank = false;
-+			}
-+			break;
-+		}
-+		if (i == ARRAY_SIZE(s->frames))
-+			goto out;
-+	}
-+	s->expires = jiffies + msecs_to_jiffies(100);
-+out:
-+	mi_frame_refresh();
-+	mutex_unlock(&frame_lock);
-+	return 0;
-+}
-+
-+static const struct proc_ops mi_union_ops = {
-+	.proc_ioctl = mi_union_ioctl,
-+#ifdef CONFIG_COMPAT
-+	.proc_compat_ioctl = mi_union_ioctl,
-+#endif
-+};
-+
-+static ssize_t frame_jank_show(struct kobject *k, struct kobj_attribute *a, char *buf)
-+{
-+	return sysfs_emit(buf, "%d\n", READ_ONCE(frame_jank));
-+}
-+
-+static ssize_t frame_stats_show(struct kobject *k, struct kobj_attribute *a, char *buf)
-+{
-+	ssize_t ret;
-+
-+	mutex_lock(&frame_lock);
-+	ret = sysfs_emit(buf, "vsync=%llu queue=%llu late=%llu\n", vsyncs, queues, late_frames);
-+	mutex_unlock(&frame_lock);
-+	return ret;
-+}
-+
-+static struct kobj_attribute frame_jank_attr = __ATTR_RO(frame_jank);
-+static struct kobj_attribute frame_stats_attr = __ATTR_RO(frame_stats);
-+static struct attribute *mi_frame_attrs[] = {
-+	&frame_jank_attr.attr, &frame_stats_attr.attr, NULL
-+};
-+static const struct attribute_group mi_frame_group = { .attrs = mi_frame_attrs };
-+
-+static int __init mi_union_init(void)
-+{
-+	struct proc_dir_entry *dir, *node;
-+	int ret;
-+
-+	mi_up = kobject_create_and_add("unionpower", NULL);
-+	if (!mi_up)
-+		return -ENOMEM;
-+	ret = sysfs_create_group(mi_up, &mi_frame_group);
-+	if (ret)
-+		goto put;
-+	dir = proc_mkdir("unionpower", NULL);
-+	node = dir ? proc_create("ioctl", 0660, dir, &mi_union_ops) : NULL;
-+	if (node) {
-+		proc_set_user(node, KUIDT_INIT(1000), KGIDT_INIT(1003));
-+		return 0;
-+	}
-+	proc_remove(dir);
-+	sysfs_remove_group(mi_up, &mi_frame_group);
-+	ret = -ENOMEM;
-+put:
-+	kobject_put(mi_up);
-+	return ret;
-+}
-+device_initcall(mi_union_init);
-+MODULE_LICENSE("GPL");
 diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
 index 6f95baccf8ee23613e5d1e56c7d4d0a9fefd8b5e..975a5847f32fd266c0bdb28dfa5c3e40d79b9101 100644
 --- a/fs/proc/task_mmu.c
@@ -4218,55 +3371,6 @@ index 8d0775a814385164ca39706343f923e854729aee..874bfce5f437e5e167f76686fbdd22fb
  static inline void mem_cgroup_uncharge(struct folio *folio)
  {
  }
-diff --git a/include/linux/rothko_os4.h b/include/linux/rothko_os4.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..604da2176b7c6cae8d3148d4334a79d2eb3e8424
---- /dev/null
-+++ b/include/linux/rothko_os4.h
-@@ -0,0 +1,43 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+#ifndef _LINUX_ROTHKO_OS4_H
-+#define _LINUX_ROTHKO_OS4_H
-+
-+#include <linux/types.h>
-+
-+struct task_struct;
-+#ifdef CONFIG_ROTHKO_XIAOMI_PROC_NODES
-+bool rothko_scene_active(void);
-+#endif
-+struct readahead_control;
-+
-+#ifdef CONFIG_ROTHKO_IORAP
-+void rothko_iorap_ra(struct readahead_control *rac, unsigned long *limit,
-+		     unsigned long requested);
-+#endif
-+
-+enum rothko_mem_op {
-+	ROTHKO_MEM_DIRECT, ROTHKO_MEM_SLOW, ROTHKO_MEM_IN, ROTHKO_MEM_OUT,
-+	ROTHKO_MEM_OPS
-+};
-+
-+#ifdef CONFIG_ROTHKO_MI_TRACE_MEM
-+u64 rothko_mem_start(void);
-+void rothko_mem_finish(enum rothko_mem_op op, u64 start);
-+void rothko_mem_wakeup(void);
-+#else
-+static inline u64 rothko_mem_start(void) { return 0; }
-+static inline void rothko_mem_finish(enum rothko_mem_op op, u64 start) {}
-+static inline void rothko_mem_wakeup(void) {}
-+#endif
-+
-+#ifdef CONFIG_ROTHKO_OS4_RTG
-+extern unsigned int rothko_rtg_members;
-+bool rothko_rtg_preference(struct task_struct *p, u32 *mask, u32 *util);
-+#endif
-+
-+#ifdef CONFIG_ROTHKO_DYNAMIC_READAHEAD
-+unsigned long rothko_ra_cap(unsigned long window, unsigned long limit,
-+			    unsigned long requested);
-+#endif
-+
-+#endif
 diff --git a/include/linux/swap.h b/include/linux/swap.h
 index d3f1acf983e6ab52334161e673bcc73b62a9917d..af0456522e62245ef210b812a51d67f4cd6011a1 100644
 --- a/include/linux/swap.h
@@ -4398,35 +3502,11 @@ index 1966b4890d469e5c92f978a17e9bc45f75123865..35c89dbc350cef7b3810e10c930adfdd
  /*
   * This should only be called upon a pfn swap entry to get the PFN stored
   * in the swap entry.  Please refers to is_pfn_swap_entry() for definition
-diff --git a/lib/lz4/mi_lz4_copy.S b/lib/lz4/mi_lz4_copy.S
-new file mode 100644
-index 0000000000000000000000000000000000000000..31783c7ec80735a806cb08a0d7cf9a74ce56e851
---- /dev/null
-+++ b/lib/lz4/mi_lz4_copy.S
-@@ -0,0 +1,18 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/*
-+ * Paired long-match transfer adapted from MiCode bixi-v-oss,
-+ * drivers/xiaomi/lz4asm/lz4armv8/lz4armv8.S. Call under scoped_ksimd().
-+ * x0 = dst, x1 = match, x2 = positive multiple of 32, distance >= 32.
-+ */
-+#include <linux/linkage.h>
-+#include <asm/assembler.h>
-+
-+.text
-+.p2align 4
-+SYM_FUNC_START(rothko_mi_lz4_copy)
-+1:	ldp	q0, q1, [x1], #32
-+	stp	q0, q1, [x0], #32
-+	subs	x2, x2, #32
-+	b.ne	1b
-+	ret
-+SYM_FUNC_END(rothko_mi_lz4_copy)
 diff --git a/mm/Kconfig b/mm/Kconfig
-index 53c046d005123e0ffa2e953abeec5510fa2d44e5..09ee22abfd618293214fbf2e4c44355c449f7b05 100644
+index 53c046d005123e0ffa2e953abeec5510fa2d44e5..93798138829c1db9bdc1fcf484aad503e8b917cd 100644
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
-@@ -122,6 +122,86 @@ config ZSWAP_COMPRESSOR_DEFAULT
+@@ -122,6 +122,68 @@ config ZSWAP_COMPRESSOR_DEFAULT
         default "zstd" if ZSWAP_COMPRESSOR_DEFAULT_ZSTD
         default ""
  
@@ -4480,24 +3560,6 @@ index 53c046d005123e0ffa2e953abeec5510fa2d44e5..09ee22abfd618293214fbf2e4c44355c
 +	  The synchronous algorithm choice is final. A matching asynchronous
 +	  implementation registered later can enable batched compression
 +	  without changing that choice.
-+
-+config MI_RMAP_EFFICIENCY
-+	bool "Bounded protection of heavily shared file pages"
-+	depends on MEMCOMP && LRU_GEN && SYSFS
-+	help
-+	  Let kswapd avoid a fraction of reverse mapping walks during mild
-+	  reclaim. Direct reclaim, large folios, cgroup limit reclaim and
-+	  urgent reclaim use the normal path. Set mi_mapcount_thres under
-+	  /sys/kernel/mm/lru_gen to 0 to turn it off for subsequent batches.
-+
-+config ROTHKO_RECLAIM_MONITOR
-+	bool "Track reclaim stalls and adapt low-priority readahead on rothko"
-+	depends on MEMCOMP && LRU_GEN && SYSFS
-+	help
-+	  Count single and accumulated 16 ms stalls in 48 ms task windows.
-+	  Under pressure, briefly limit speculative reads by low-priority
-+	  app threads. The policy can be disabled independently through
-+	  /sys/kernel/mm/lru_gen/reclaim_ra_enabled. Only totals are exposed.
 +
 +config MEMCOMP_DEBUG_STATS
 +	bool "Debug statistics for memcomp"
@@ -4608,7 +3670,7 @@ index a29c47c43a50597a903906b56d8ae5d7cf113972..332aaa44e7610cf83bc1e3de9a203a03
  		struct shrink_control *sc)
  {
 diff --git a/mm/internal.h b/mm/internal.h
-index 17ec7c8cede35f3da2f0b6e940ccbbf3120eba8b..9a252ba387c8f577bb47a0357209431bff7d1a81 100644
+index 17ec7c8cede35f3da2f0b6e940ccbbf3120eba8b..826ee66f1d9fb171c091048db50fa5a8819c6196 100644
 --- a/mm/internal.h
 +++ b/mm/internal.h
 @@ -20,12 +20,89 @@
@@ -4701,17 +3763,7 @@ index 17ec7c8cede35f3da2f0b6e940ccbbf3120eba8b..9a252ba387c8f577bb47a0357209431b
  /*
   * Maintains state across a page table move. The operation assumes both source
   * and destination VMAs already exist and are specified by the user.
-@@ -464,6 +541,9 @@ int folio_unmap_invalidate(struct address_space *mapping, struct folio *folio,
- 
- void page_cache_ra_order(struct readahead_control *, struct file_ra_state *);
- void force_page_cache_ra(struct readahead_control *, unsigned long nr);
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+unsigned long rothko_reclaim_ra_limit(unsigned long limit, unsigned long request);
-+#endif
- static inline void force_page_cache_readahead(struct address_space *mapping,
- 		struct file *file, pgoff_t index, unsigned long nr_to_read)
- {
-@@ -803,6 +883,14 @@ static inline bool folio_unqueue_deferred_split(struct folio *folio)
+@@ -803,6 +880,14 @@ static inline bool folio_unqueue_deferred_split(struct folio *folio)
  	return __folio_unqueue_deferred_split(folio);
  }
  
@@ -4756,10 +3808,10 @@ index 569bc5d1e541a645cc62711ecaa413e8b8479fca..eaf16b94db2c92097388749e1ba89f13
  				nr_swap -= nr;
 diff --git a/mm/memcomp.c b/mm/memcomp.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..54df7950164cc03b5a91ec072b864d84518182fe
+index 0000000000000000000000000000000000000000..74ba5b446a1b62588ba6b74df2a30f45b6e26885
 --- /dev/null
 +++ b/mm/memcomp.c
-@@ -0,0 +1,6184 @@
+@@ -0,0 +1,6171 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * memcomp - direct in-memory compression for reclaimed pages.
@@ -8069,9 +7121,6 @@ index 0000000000000000000000000000000000000000..54df7950164cc03b5a91ec072b864d84
 +	struct memcomp_ctx_timing_record *timing = &ctx->timing;
 +	struct zs_pool *pool;
 +	enum memcomp_compress_timing_outcome timing_outcome;
-+#ifdef CONFIG_CRYPTO_LZ4KD
-+	struct sddc_candidate candidate = { };
-+#endif
 +	enum memcomp_raw_reason raw_reason = MEMCOMP_RAW_NONE;
 +	void *compressed;
 +	unsigned long element;
@@ -8196,16 +7245,6 @@ index 0000000000000000000000000000000000000000..54df7950164cc03b5a91ec072b864d84
 +	}
 +
 +	timing_start = memcomp_ctx_timing_phase_start(timing);
-+#ifdef CONFIG_CRYPTO_LZ4KD
-+	if (allow_slow && !target && !IS_ENABLED(CONFIG_MEMCOMP_KUNIT_TEST) &&
-+	    sddc_try_pack(handle, compressed, dst_len, &candidate)) {
-+		memcomp_ctx_timing_phase_end(timing, timing_start,
-+					     &timing->timing_zs_ns);
-+		*length = dst_len;
-+		*pool_idx = target;
-+		return 0;
-+	}
-+#endif
 +	ret = memcomp_payload_zs_malloc(pool, dst_len, handle, allow_slow,
 +					store);
 +	if (ret) {
@@ -8233,7 +7272,8 @@ index 0000000000000000000000000000000000000000..54df7950164cc03b5a91ec072b864d84
 +
 +	zs_obj_write(pool, *handle, (void *)compressed, dst_len);
 +#ifdef CONFIG_CRYPTO_LZ4KD
-+	sddc_seed(handle, compressed, dst_len, &candidate);
++	if (allow_slow && !target && !IS_ENABLED(CONFIG_MEMCOMP_KUNIT_TEST))
++		sddc_try_pack(handle, compressed, dst_len);
 +#endif
 +#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +	/* Observe the supplied bytes only after the real object copy. */
@@ -10913,7 +9953,6 @@ index 0000000000000000000000000000000000000000..54df7950164cc03b5a91ec072b864d84
 +	&compressor_attr.attr,
 +#ifdef CONFIG_CRYPTO_LZ4KD
 +	&sddc_attr.attr,
-+	&sddc_skipped_bytes_attr.attr,
 +#endif
 +#ifdef CONFIG_MEMCOMP_DEBUG_STATS
 +	&placement_events_attr.attr,
@@ -14829,10 +13868,10 @@ index 0000000000000000000000000000000000000000..0a766838c0726fad43cb281eb4e6c5d6
 +#endif /* _MM_MEMCOMP_SCAN_H */
 diff --git a/mm/memcomp/sddc.h b/mm/memcomp/sddc.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b0a60b7e290f19fd05322e9053772b86972e233b
+index 0000000000000000000000000000000000000000..0c897ff4bbe029a1482799bba37dec8fd793e62e
 --- /dev/null
 +++ b/mm/memcomp/sddc.h
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,246 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_SDDC_H
 +#define _MM_MEMCOMP_SDDC_H
@@ -14876,10 +13915,9 @@ index 0000000000000000000000000000000000000000..b0a60b7e290f19fd05322e9053772b86
 +static atomic64_t sddc_aliases = ATOMIC64_INIT(0);
 +static atomic64_t sddc_deltas = ATOMIC64_INIT(0);
 +static atomic64_t sddc_errors = ATOMIC64_INIT(0);
-+static atomic64_t sddc_skipped_bytes = ATOMIC64_INIT(0);
 +
-+/* Only background reclaim tries the workspace. On contention the caller
-+ * stores an ordinary LZ4KD object without waiting for the workspace.
++/* Only background reclaim tries the workspace. A busy compressor falls
++ * back to the existing LZ4KD object without waiting or allocating memory.
 + */
 +static DEFINE_MUTEX(sddc_pack_lock);
 +static struct {
@@ -14988,62 +14026,32 @@ index 0000000000000000000000000000000000000000..b0a60b7e290f19fd05322e9053772b86
 +	return ret;
 +}
 +
-+struct sddc_candidate {
-+	u32 key;
-+	bool seed;
-+};
-+
-+/* An ordinary allocation can reclaim or sleep. Recheck the bucket after
-+ * allocation, without holding the workspace lock across the allocator.
++/* Called before publication. Keep the original object until the complete
++ * delta round trip succeeds. Only one level of references is possible.
 + */
-+static void sddc_seed(unsigned long *handle, const u8 *stream, u32 len,
-+		      const struct sddc_candidate *candidate)
-+{
-+	struct sddc_base *b;
-+	unsigned long flags;
-+	u32 check;
-+
-+	if (!candidate->seed || (*handle & SDDC_TAG))
-+		return;
-+	b = &sddc_table[candidate->key % SDDC_SLOTS];
-+	check = xxh32(stream, len, 0);
-+	spin_lock_irqsave(&sddc_table_lock, flags);
-+	if (!b->handle) {
-+		b->handle = *handle;
-+		b->key = candidate->key;
-+		b->len = len;
-+		b->check = check;
-+		refcount_set(&b->refs, 1);
-+		*handle = (unsigned long)b | SDDC_BASE;
-+	}
-+	spin_unlock_irqrestore(&sddc_table_lock, flags);
-+}
-+
-+/* Try an alias or verified delta before allocating the ordinary object.
-+ * On a miss leave the output untouched. The input stream belongs to the
-+ * caller until it releases its compression context or staging buffer.
-+ */
-+static bool sddc_try_pack(unsigned long *handle, const u8 *stream, u32 len,
-+			  struct sddc_candidate *candidate)
++static void sddc_try_pack(unsigned long *handle, const u8 *stream, u32 len)
 +{
 +	struct sddc_base *b;
 +	struct sddc_child *c;
-+	unsigned long flags, delta;
++	unsigned long flags, delta, old = *handle;
 +	u32 key;
 +	int size;
-+	bool packed = false;
 +
-+	if (len < SDDC_MIN_LEN || len >= PAGE_SIZE ||
++	if (len < SDDC_MIN_LEN || len >= PAGE_SIZE || (old & SDDC_TAG) ||
 +	    strcmp(memcomp_compressor, "lz4kds") ||
 +	    !mutex_trylock(&sddc_pack_lock))
-+		return false;
++		return;
 +	key = xxh32(stream, 16, 0);
 +	b = &sddc_table[key % SDDC_SLOTS];
 +	spin_lock_irqsave(&sddc_table_lock, flags);
 +	if (!b->handle) {
-+		candidate->key = key;
-+		candidate->seed = true;
++		b->handle = old;
++		b->key = key;
++		b->len = len;
++		b->check = xxh32(stream, len, 0);
++		refcount_set(&b->refs, 1);
 +		spin_unlock_irqrestore(&sddc_table_lock, flags);
++		*handle = (unsigned long)b | SDDC_BASE;
 +		goto done;
 +	}
 +	if (b->key != key) {
@@ -15052,10 +14060,8 @@ index 0000000000000000000000000000000000000000..b0a60b7e290f19fd05322e9053772b86
 +	}
 +	refcount_inc(&b->refs);
 +	spin_unlock_irqrestore(&sddc_table_lock, flags);
-+	if (sddc_copy_base(b, sddc_pack.window, sddc_pack.copy)) {
-+		atomic64_inc(&sddc_errors);
++	if (sddc_copy_base(b, sddc_pack.window, sddc_pack.copy))
 +		goto drop;
-+	}
 +	if (b->len == len && !memcmp(sddc_pack.window, stream, len)) {
 +		*handle = (unsigned long)b | SDDC_BASE;
 +		atomic64_inc(&sddc_aliases);
@@ -15091,14 +14097,12 @@ index 0000000000000000000000000000000000000000..b0a60b7e290f19fd05322e9053772b86
 +	*handle = (unsigned long)c | SDDC_DELTA;
 +	atomic64_inc(&sddc_deltas);
 +replaced:
-+	atomic64_add(len, &sddc_skipped_bytes);
-+	packed = true;
++	zs_free(memcomp_pools[0], old);
 +	goto done;
 +drop:
 +	sddc_drop_base(b);
 +done:
 +	mutex_unlock(&sddc_pack_lock);
-+	return packed;
 +}
 +
 +#ifdef CONFIG_SYSFS
@@ -15111,13 +14115,6 @@ index 0000000000000000000000000000000000000000..b0a60b7e290f19fd05322e9053772b86
 +			  (long long)atomic64_read(&sddc_errors));
 +}
 +static struct kobj_attribute sddc_attr = __ATTR_RO(sddc);
-+
-+static ssize_t sddc_skipped_bytes_show(struct kobject *kobj,
-+				       struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%lld\n", (long long)atomic64_read(&sddc_skipped_bytes));
-+}
-+static struct kobj_attribute sddc_skipped_bytes_attr = __ATTR_RO(sddc_skipped_bytes);
 +#endif
 +#endif
 +#endif
@@ -48948,215 +47945,11 @@ index 629ebb103a57ab835516190fa62e22a36bd13d66..aa6225c93cc25e426c1bf3848c1c9ff0
  /*
   * Do a chunk of "sys_mincore()". We've already checked
   * all the arguments, we hold the mmap semaphore: we should
-diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 6a835dd1a4982008e2945135a49382dea6bc1dee..20abc635f93dd3adca0a66fa5f9d1836381c5e7c 100644
---- a/mm/page_alloc.c
-+++ b/mm/page_alloc.c
-@@ -17,6 +17,9 @@
- 
- #include <linux/stddef.h>
- #include <linux/mm.h>
-+#include <linux/rothko_os4.h>
-+#include <linux/kobject.h>
-+#include <linux/sysfs.h>
- #include <linux/highmem.h>
- #include <linux/interrupt.h>
- #include <linux/jiffies.h>
-@@ -357,7 +360,8 @@ const char * const migratetype_names[MIGRATE_TYPES] = {
- int min_free_kbytes = 1024;
- int user_min_free_kbytes = -1;
- static int watermark_boost_factor __read_mostly = 15000;
--static int watermark_scale_factor = 10;
-+/* Start background reclaim slightly earlier on application bursts. */
-+static int watermark_scale_factor = IS_ENABLED(CONFIG_MEMCOMP) ? 20 : 10;
- int defrag_mode;
- 
- /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
-@@ -4306,6 +4310,15 @@ retry:
- check_alloc_wmark:
- 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
- 		trace_android_vh_get_page_wmark(alloc_flags, &mark);
-+#ifdef CONFIG_ROTHKO_XIAOMI_PROC_NODES
-+		if (!order && (alloc_flags & ALLOC_WMARK_MASK) == ALLOC_WMARK_LOW &&
-+		    mark == low_wmark_pages(zone) && rothko_scene_active()) {
-+			unsigned long floor = min_wmark_pages(zone);
-+
-+			if (mark > floor)
-+				mark -= min(mark / 4, mark - floor);
-+		}
-+#endif
- 		if (!zone_watermark_fast(zone, order, mark,
- 				       ac->highest_zoneidx, alloc_flags,
- 				       gfp_mask)) {
-@@ -4841,10 +4854,12 @@ __alloc_pages_direct_reclaim(gfp_t gfp_mask, unsigned int order,
- 	unsigned long pflags;
- 	bool drained = false;
- 	bool skip_pcp_drain = false;
-+	u64 mi_start = 0;
- 	u64 stime = 0;
- 
- 	trace_android_vh_mm_direct_reclaim_enter(order);
- 	trace_android_vh_mm_direct_reclaim_start(&stime);
-+	mi_start = rothko_mem_start();
- 	psi_memstall_enter(&pflags);
- 	*did_some_progress = __perform_reclaim(gfp_mask, order, ac);
- 	if (unlikely(!(*did_some_progress)))
-@@ -4871,6 +4886,7 @@ retry:
- out:
- 	psi_memstall_leave(&pflags);
- 	trace_android_vh_mm_direct_reclaim_exit(*did_some_progress, retry_times);
-+	rothko_mem_finish(ROTHKO_MEM_DIRECT, mi_start);
- 	trace_android_vh_mm_direct_reclaim_end(order, stime);
- 	return page;
- }
-@@ -5149,6 +5165,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
- 	unsigned long alloc_start = jiffies;
- 	unsigned long pages_reclaimed = 0;
- 	int retry_loop_count = 0;
-+	u64 mi_start = 0;
- 	u64 stime = 0;
- 	bool should_alloc_retry = false;
- 	bool pfmemalloc_drained = false;
-@@ -5185,6 +5202,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
- 		WARN_ON_ONCE(current->flags & PF_MEMALLOC);
- 	}
- 	trace_android_vh_alloc_pages_slowpath_start(&stime);
-+	mi_start = rothko_mem_start();
- 
- restart:
- 	compaction_retries = 0;
-@@ -5508,6 +5526,7 @@ got_pg:
- 		page = NULL;
- 		goto restart;
- 	}
-+	rothko_mem_finish(ROTHKO_MEM_SLOW, mi_start);
- 	trace_android_vh_alloc_pages_slowpath_end(&gfp_mask, order, alloc_start,
- 			stime, did_some_progress, pages_reclaimed, retry_loop_count);
- 	return page;
-@@ -6997,8 +7016,12 @@ static void setup_per_zone_lowmem_reserve(void)
- 	calculate_totalreserve_pages();
- }
- 
-+static unsigned int mi_extra_kb;
-+
- static void __setup_per_zone_wmarks(void)
- {
-+	unsigned long extra = READ_ONCE(mi_extra_kb) >> (PAGE_SHIFT - 10);
-+	unsigned long total = max(1UL, totalram_pages());
- 	unsigned long pages_min = min_free_kbytes >> (PAGE_SHIFT - 10);
- 	unsigned long lowmem_pages = 0;
- 	struct zone *zone;
-@@ -7049,7 +7072,10 @@ static void __setup_per_zone_wmarks(void)
- 				      watermark_scale_factor, 10000));
- 
- 		zone->watermark_boost = 0;
--		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
-+		zone->_watermark[WMARK_LOW] = min_wmark_pages(zone) + tmp;
-+		if (extra)
-+			zone->_watermark[WMARK_LOW] +=
-+				div64_ul((u64)extra * zone_managed_pages(zone), total);
- 		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
- 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
- 		trace_mm_setup_per_zone_wmarks(zone);
-@@ -7144,6 +7170,64 @@ int __meminit init_per_zone_wmark_min(void)
- }
- postcore_initcall(init_per_zone_wmark_min)
- 
-+#ifdef CONFIG_ROTHKO_XIAOMI_NODES
-+/* Keep the core allocator's MIN, scale and reserve accounting authoritative. */
-+static ssize_t extra_free_kbytes_show(struct kobject *k, struct kobj_attribute *a,
-+				      char *buf)
-+{
-+	return sysfs_emit(buf, "min_free_kbytes: %d  watermark_scale_factor: %d extra_free_kbytes: %u\n",
-+			  READ_ONCE(min_free_kbytes), READ_ONCE(watermark_scale_factor),
-+			  READ_ONCE(mi_extra_kb));
-+}
-+
-+static ssize_t extra_free_kbytes_store(struct kobject *k, struct kobj_attribute *a,
-+				       const char *buf, size_t len)
-+{
-+	char input[80], *p = input, *token;
-+	int n = 0, v[3], kb;
-+	unsigned long cap = min_t(unsigned long, 262144,
-+				  (totalram_pages() >> 5) << (PAGE_SHIFT - 10));
-+
-+	if (!len || len >= sizeof(input) || memchr(buf, 0, len))
-+		return -EINVAL;
-+	memcpy(input, buf, len);
-+	input[len] = 0;
-+	while ((token = strsep(&p, " \t\r\n"))) {
-+		if (!*token)
-+			continue;
-+		if (n == 3 || kstrtoint(token, 10, &v[n]))
-+			return -EINVAL;
-+		n++;
-+	}
-+	if (n != 1 && n != 3)
-+		return -EINVAL;
-+	/* Triple writes contain snapshots of the other two VM sysctls. */
-+	if (n == 3 && ((v[0] != -1 && v[0] != READ_ONCE(min_free_kbytes)) ||
-+		       (v[1] != -1 && v[1] != READ_ONCE(watermark_scale_factor))))
-+		return -EAGAIN;
-+	kb = v[n - 1];
-+	if (kb < 0 || kb > cap)
-+		return -ERANGE;
-+	if (xchg(&mi_extra_kb, (unsigned int)kb) != kb)
-+		setup_per_zone_wmarks();
-+	return len;
-+}
-+
-+static struct kobj_attribute mi_extra_attr = __ATTR_RW(extra_free_kbytes);
-+static struct attribute *mi_wmark_attrs[] = { &mi_extra_attr.attr, NULL };
-+static const struct attribute_group mi_wmark_group = {
-+	.name = "mi_wmark",
-+	.attrs = mi_wmark_attrs,
-+};
-+
-+static int __init mi_wmark_init(void)
-+{
-+	return sysfs_create_group(kernel_kobj, &mi_wmark_group);
-+}
-+late_initcall(mi_wmark_init);
-+#endif
-+
-+
- /*
-  * min_free_kbytes_sysctl_handler - just a wrapper around proc_dointvec() so
-  *	that we can call two helper functions whenever min_free_kbytes
 diff --git a/mm/page_io.c b/mm/page_io.c
-index 1b253f852593aaa7e9da5b78a275f1346d86a928..b87b8da058f102a765901128779f4ea6755bf526 100644
+index 1b253f852593aaa7e9da5b78a275f1346d86a928..54f0349ddece6657fc55c45d7e7aba9916db1387 100644
 --- a/mm/page_io.c
 +++ b/mm/page_io.c
-@@ -16,6 +16,7 @@
- #include <linux/gfp.h>
- #include <linux/pagemap.h>
- #include <linux/swap.h>
-+#include <linux/rothko_os4.h>
- #include <linux/bio.h>
- #include <linux/swapops.h>
- #include <linux/writeback.h>
-@@ -463,10 +464,12 @@ void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug)
- {
- 	struct swap_info_struct *sis = __swap_entry_to_info(folio->swap);
- 	unsigned long sis_flags = 0;
-+	u64 mi_start = 0;
- 	unsigned long swap_writepage_start;
- 
- 	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio), folio);
- 	trace_android_vh_swap_writepage_start(&swap_writepage_start);
-+	mi_start = rothko_mem_start();
- 	/*
- 	 * ->flags can be updated non-atomicially (scan_swap_map_slots),
- 	 * but that will never affect SWP_FS_OPS, so the data_race
-@@ -486,6 +489,7 @@ void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug)
- 	else
- 		swap_writepage_bdev_async(folio, sis);
- 
-+	rothko_mem_finish(ROTHKO_MEM_OUT, mi_start);
- 	trace_android_vh_swap_writepage_end(&folio->page, swap_writepage_start);
- }
- 
-@@ -640,6 +644,44 @@ static void swap_read_folio_bdev_async(struct folio *folio,
+@@ -640,6 +640,44 @@ static void swap_read_folio_bdev_async(struct folio *folio,
  	submit_bio(bio);
  }
  
@@ -49201,22 +47994,7 @@ index 1b253f852593aaa7e9da5b78a275f1346d86a928..b87b8da058f102a765901128779f4ea6
  void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
  {
  	struct swap_info_struct *sis = __swap_entry_to_info(folio->swap);
-@@ -647,12 +689,14 @@ void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
- 	bool workingset = folio_test_workingset(folio);
- 	unsigned long pflags;
- 	bool in_thrashing;
-+	u64 mi_start = 0;
- 	unsigned long swapin_start;
- 
- 	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio) && !synchronous, folio);
- 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
- 	VM_BUG_ON_FOLIO(folio_test_uptodate(folio), folio);
- 	trace_android_vh_swapin_start(&swapin_start);
-+	mi_start = rothko_mem_start();
- 
- 	/*
- 	 * Count submission time as memory stall and delay. When the device
-@@ -665,6 +709,9 @@ void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
+@@ -665,6 +703,9 @@ void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
  	}
  	delayacct_swapin_start();
  
@@ -49226,7 +48004,7 @@ index 1b253f852593aaa7e9da5b78a275f1346d86a928..b87b8da058f102a765901128779f4ea6
  	if (swap_read_folio_zeromap(folio)) {
  		folio_unlock(folio);
  		goto finish;
-@@ -685,11 +732,13 @@ void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
+@@ -685,6 +726,7 @@ void swap_read_folio(struct folio *folio, struct swap_iocb **plug)
  	}
  
  finish:
@@ -49234,49 +48012,6 @@ index 1b253f852593aaa7e9da5b78a275f1346d86a928..b87b8da058f102a765901128779f4ea6
  	if (workingset) {
  		delayacct_thrashing_end(&in_thrashing);
  		psi_memstall_leave(&pflags);
- 	}
- 	delayacct_swapin_end();
-+	rothko_mem_finish(ROTHKO_MEM_IN, mi_start);
- 	trace_android_vh_swapin_end(folio, swapin_start);
- }
- 
-diff --git a/mm/readahead.c b/mm/readahead.c
-index b3ed60aa35c1a04122ab564f1f390ba1a1b33bcb..634bd945fb13fcc7c7d310dc6f01d04c244e92f3 100644
---- a/mm/readahead.c
-+++ b/mm/readahead.c
-@@ -127,6 +127,7 @@
- #include <linux/mm_inline.h>
- #include <linux/blk-cgroup.h>
- #include <linux/fadvise.h>
-+#include <linux/rothko_os4.h>
- #include <linux/sched/mm.h>
- #include <trace/hooks/mm.h>
- 
-@@ -635,6 +636,24 @@ static unsigned long ractl_max_pages(struct readahead_control *ractl,
- 
- 	trace_android_vh_ra_tuning_max_page(ractl, &max_pages);
- 
-+#ifdef CONFIG_ROTHKO_DYNAMIC_READAHEAD
-+	/* The trace hook lacks req_size. Bound only the speculative portion
-+	 * here, before the existing stall limiter checks for prior overrides.
-+	 */
-+	if (ractl->file)
-+		max_pages = rothko_ra_cap(READ_ONCE(ractl->ra->ra_pages),
-+					  max_pages, req_size);
-+#endif
-+
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	/* Respect explicit IO sizes and any prior window adjustment. */
-+	if (ractl->file && max_pages > 8 && req_size < max_pages &&
-+	    max_pages == READ_ONCE(ractl->ra->ra_pages))
-+		max_pages = rothko_reclaim_ra_limit(max_pages, req_size);
-+#endif
-+#ifdef CONFIG_ROTHKO_IORAP
-+	rothko_iorap_ra(ractl, &max_pages, req_size);
-+#endif
- 	return max_pages;
- }
- 
 diff --git a/mm/rmap.c b/mm/rmap.c
 index 1cfdbd4929678fcd20d0e397ddf9ade9ad7370f9..27288974a6ae5d2d0c3c7d0846dcc973129be666 100644
 --- a/mm/rmap.c
@@ -49671,28 +48406,10 @@ index ee10948660d38b846b4101982a07442e08f9b987..f6843205bba559f83775aee0fbc9e472
  	si->swap_file = NULL;
  	si->flags = 0;
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c5c43600d 100644
+index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..0c786688f299bbe234a46f743d439b89c5f6e97b 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -18,10 +18,17 @@
- #include <linux/gfp.h>
- #include <linux/kernel_stat.h>
- #include <linux/swap.h>
-+#include <linux/rothko_os4.h>
- #include <linux/pagemap.h>
- #include <linux/init.h>
- #include <linux/highmem.h>
- #include <linux/vmpressure.h>
-+#include <linux/timekeeping.h>
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+#include <linux/cred.h>
-+#include <linux/hash.h>
-+#include <linux/workqueue.h>
-+#endif
- #include <linux/vmstat.h>
- #include <linux/file.h>
- #include <linux/writeback.h>
-@@ -58,6 +65,7 @@
+@@ -58,6 +58,7 @@
  #include <linux/rculist_nulls.h>
  #include <linux/random.h>
  #include <linux/mmu_notifier.h>
@@ -49700,7 +48417,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  #include <linux/parser.h>
  
  #include <asm/tlbflush.h>
-@@ -196,6 +204,70 @@ struct scan_control {
+@@ -196,6 +197,70 @@ struct scan_control {
  	ANDROID_KABI_RESERVE(2);
  };
  
@@ -49771,17 +48488,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  #ifdef ARCH_HAS_PREFETCHW
  #define prefetchw_prev_lru_folio(_folio, _base, _field)			\
  	do {								\
-@@ -213,7 +285,8 @@ struct scan_control {
- /*
-  * From 0 .. MAX_SWAPPINESS.  Higher means more swappy.
-  */
--int vm_swappiness = 60;
-+/* Leave Android free to override the RAM compression preference. */
-+int vm_swappiness = IS_ENABLED(CONFIG_MEMCOMP) ? 80 : 60;
- 
- static int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg)
- {
-@@ -374,6 +447,10 @@ static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
+@@ -374,6 +439,10 @@ static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
  					  int nid,
  					  struct scan_control *sc)
  {
@@ -49792,90 +48499,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  	if (sc) {
  		bool skip = false;
  		trace_android_vh_can_reclaim_anon_pages(memcg, nid, sc->gfp_mask, &skip);
-@@ -924,8 +1001,68 @@ static bool lru_gen_set_refs(struct folio *folio, const vm_flags_t vm_flags)
- }
- #endif /* CONFIG_LRU_GEN */
- 
-+/*
-+ * Inspired by Xiaomi mi_rmap_efficiency in KylinKernel 6070aee7a502.
-+ * KG6 uses folios and a four-argument protection hook. Keep a local
-+ * budget per shrink_folio_list() rather than modifying the hook ABI or
-+ * borrowing android_vendor_data. Only background MGLRU gets this hint.
-+ */
-+#ifdef CONFIG_MI_RMAP_EFFICIENCY
-+static unsigned int mi_rmap_threshold __read_mostly = 32;
-+static atomic64_t mi_rmap_activated = ATOMIC64_INIT(0);
-+static atomic64_t mi_rmap_kept = ATOMIC64_INIT(0);
-+
-+static unsigned int mi_rmap_begin(struct scan_control *sc)
-+{
-+	if (!current_is_kswapd() || !lru_gen_enabled() ||
-+	    sc->priority < DEF_PRIORITY - 2 || sc->order ||
-+	    !sc->may_unmap || !sc->may_swap || !sc->may_writepage ||
-+	    sc->proactive || sc->hibernation_mode || cgroup_reclaim(sc))
-+		return 0;
-+
-+	return READ_ONCE(mi_rmap_threshold);
-+}
-+
-+static enum folio_references mi_rmap_check(struct folio *folio,
-+					  unsigned int threshold,
-+					  unsigned int *credit)
-+{
-+	int maps;
-+
-+	if (!threshold || folio_test_large(folio) ||
-+	    !folio_is_file_lru(folio) || folio_test_anon(folio) ||
-+	    folio_test_dirty(folio) || folio_test_writeback(folio))
-+		return FOLIOREF_RECLAIM;
-+
-+	/* At most one deferral per 16 clean, mapped base pages. Never
-+	 * accumulate unused credit across lists or spend it in a burst.
-+	 */
-+	maps = folio_mapcount(folio);
-+	if (maps <= 0)
-+		return FOLIOREF_RECLAIM;
-+	if (*credit < 16)
-+		++*credit;
-+	if (*credit < 16 || (unsigned int)maps < threshold / 2)
-+		return FOLIOREF_RECLAIM;
-+
-+	if ((unsigned int)maps >= threshold) {
-+		*credit = 0;
-+		atomic64_inc(&mi_rmap_activated);
-+		return FOLIOREF_ACTIVATE;
-+	}
-+	if (folio_test_workingset(folio)) {
-+		*credit = 0;
-+		atomic64_inc(&mi_rmap_kept);
-+		return FOLIOREF_KEEP;
-+	}
-+	return FOLIOREF_RECLAIM;
-+}
-+#endif
-+
- static enum folio_references folio_check_references(struct folio *folio,
--						  struct scan_control *sc)
-+						  struct scan_control *sc,
-+						  unsigned int threshold,
-+						  unsigned int *credit)
- {
- 	int referenced_ptes, referenced_folio;
- 	vm_flags_t vm_flags;
-@@ -938,6 +1075,12 @@ static enum folio_references folio_check_references(struct folio *folio,
- 	if (ret)
- 		return ret;
- 
-+#ifdef CONFIG_MI_RMAP_EFFICIENCY
-+	/* Preserve any existing vendor decision before applying the hint. */
-+	ret = mi_rmap_check(folio, threshold, credit);
-+	if (ret != FOLIOREF_RECLAIM)
-+		return ret;
-+#endif
- 	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
- 					   &vm_flags);
- 
-@@ -1136,9 +1279,230 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
+@@ -1136,9 +1205,230 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
  	return !data_race(folio_swap_flags(folio) & SWP_FS_OPS);
  }
  
@@ -50095,22 +48719,18 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
 +	return true;
 +}
 +
-+/*
-+ * shrink_folio_list() returns the number of reclaimed pages
-+ */
-+#else
  /*
   * shrink_folio_list() returns the number of reclaimed pages
   */
++#else
++/*
++ * shrink_folio_list() returns the number of reclaimed pages
++ */
 +#endif
  static unsigned int shrink_folio_list(struct list_head *folio_list,
  		struct pglist_data *pgdat, struct scan_control *sc,
  		struct reclaim_stat *stat, bool ignore_references,
-@@ -1148,14 +1512,31 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
- 	LIST_HEAD(ret_folios);
- 	LIST_HEAD(demote_folios);
- 	unsigned int nr_reclaimed = 0, nr_demoted = 0;
-+	unsigned int threshold = 0, credit = 0;
+@@ -1151,6 +1441,18 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
  	unsigned int pgactivate = 0;
  	bool do_demote_pass;
  	struct swap_iocb *plug = NULL;
@@ -50129,16 +48749,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  
  	folio_batch_init(&free_folios);
  	memset(stat, 0, sizeof(*stat));
- 	cond_resched();
- 	do_demote_pass = can_demote(pgdat->node_id, sc, memcg);
-+#ifdef CONFIG_MI_RMAP_EFFICIENCY
-+	if (!ignore_references && !do_demote_pass)
-+		threshold = mi_rmap_begin(sc);
-+#endif
- 
- retry:
- 	while (!list_empty(folio_list)) {
-@@ -1168,6 +1549,12 @@ retry:
+@@ -1168,6 +1470,12 @@ retry:
  		bool activate = false;
  		bool keep = false;
  		bool try_release = false;
@@ -50151,17 +48762,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  
  		cond_resched();
  
-@@ -1330,7 +1717,8 @@ retry:
- 		}
- 
- 		if (!ignore_references)
--			references = folio_check_references(folio, sc);
-+			references = folio_check_references(folio, sc,
-+							    threshold, &credit);
- 
- 		switch (references) {
- 		case FOLIOREF_ACTIVATE:
-@@ -1361,9 +1749,110 @@ retry:
+@@ -1361,9 +1669,110 @@ retry:
  		 * Lazyfree folio could be freed directly
  		 */
  		if (folio_test_anon(folio) && folio_test_swapbacked(folio)) {
@@ -50184,7 +48785,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
 +#else
  				if (!(sc->gfp_mask & __GFP_IO))
 +#endif
-+					goto keep_locked;
+ 					goto keep_locked;
 +#ifdef CONFIG_MEMCOMP
 +				goto swap_try;
 +
@@ -50262,7 +48863,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
 +swap_try:
 +				swap_attempted = true;
 +				if (!memcomp_can_swap(sc))
- 					goto keep_locked;
++					goto keep_locked;
 +				if (get_nr_swap_pages() <= 0 &&
 +				    memcomp_available() && !memcomp_attempted) {
 +					memcomp_count_initial_compress();
@@ -50272,7 +48873,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  				if (folio_maybe_dma_pinned(folio))
  					goto keep_locked;
  				if (folio_test_large(folio)) {
-@@ -1416,6 +1905,10 @@ retry:
+@@ -1416,6 +1825,10 @@ retry:
  				 */
  				folio_mark_dirty(folio);
  			}
@@ -50283,7 +48884,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		}
  
  		trace_android_vh_shrink_try_release_folio(folio, &try_release);
-@@ -1438,7 +1931,6 @@ retry:
+@@ -1438,7 +1851,6 @@ retry:
  			sc->nr_scanned -= (nr_pages - 1);
  			nr_pages = 1;
  		}
@@ -50291,7 +48892,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		/*
  		 * The folio is mapped into the page tables of one or more
  		 * processes. Try to unmap it here.
-@@ -1476,8 +1968,72 @@ retry:
+@@ -1476,8 +1888,72 @@ retry:
  				if (!was_swapbacked &&
  				    folio_test_swapbacked(folio))
  					stat->nr_lazyfree_fail += nr_pages;
@@ -50364,7 +48965,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		}
  
  		/*
-@@ -1527,7 +2083,15 @@ retry:
+@@ -1527,7 +2003,15 @@ retry:
  			if (!sc->may_writepage)
  				goto keep_locked;
  
@@ -50380,7 +48981,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  			case PAGE_KEEP:
  				goto keep_locked;
  			case PAGE_ACTIVATE:
-@@ -1568,6 +2132,9 @@ retry:
+@@ -1568,6 +2052,9 @@ retry:
  				fallthrough;
  			case PAGE_CLEAN:
  				; /* try to free the folio below */
@@ -50390,7 +48991,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  			}
  		}
  
-@@ -1631,8 +2198,18 @@ retry:
+@@ -1631,8 +2118,18 @@ retry:
  			count_vm_events(PGLAZYFREED, nr_pages);
  			count_memcg_folio_events(folio, PGLAZYFREED, nr_pages);
  		} else if (!mapping || !__remove_mapping(mapping, folio, true,
@@ -50409,7 +49010,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  
  		trace_android_vh_shrink_folio_lock_owner_clear(folio);
  		folio_unlock(folio);
-@@ -1661,6 +2238,10 @@ activate_locked_split:
+@@ -1661,6 +2158,10 @@ activate_locked_split:
  			nr_pages = 1;
  		}
  activate_locked:
@@ -50420,7 +49021,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		/* Not a candidate for swapping, so reclaim swap space. */
  		if (folio_test_swapcache(folio) &&
  		    (mem_cgroup_swap_full(folio) || folio_test_mlocked(folio)))
-@@ -1677,9 +2258,20 @@ activate_locked:
+@@ -1677,9 +2178,20 @@ activate_locked:
  			count_memcg_folio_events(folio, PGACTIVATE, nr_pages);
  		}
  keep_locked:
@@ -50441,7 +49042,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		trace_android_vh_adjust_nr_reclaimed(folio, &nr_reclaimed);
  		if (!bypass)
  			list_add(&folio->lru, &ret_folios);
-@@ -1687,6 +2279,13 @@ keep:
+@@ -1687,6 +2199,13 @@ keep:
  				folio_test_unevictable(folio), folio);
  	}
  	/* 'folio_list' is always empty here */
@@ -50455,7 +49056,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  
  	/* Migrate folios selected for demotion */
  	nr_demoted = demote_folio_list(&demote_folios, pgdat, memcg);
-@@ -2740,7 +3339,12 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
+@@ -2740,7 +3259,12 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
  	}
  
  	/* If we have no swap space, do not bother scanning anon folios. */
@@ -50468,7 +49069,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		scan_balance = SCAN_FILE;
  		goto out;
  	}
-@@ -2852,6 +3456,11 @@ static bool can_age_anon_pages(struct lruvec *lruvec,
+@@ -2852,6 +3376,11 @@ static bool can_age_anon_pages(struct lruvec *lruvec,
  	if (total_swap_pages > 0)
  		return true;
  
@@ -50480,7 +49081,7 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  	/* Also valuable if anon pages can be demoted: */
  	return can_demote(lruvec_pgdat(lruvec)->node_id, sc,
  			  lruvec_memcg(lruvec));
-@@ -2937,11 +3546,21 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
+@@ -2937,11 +3466,21 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
  	if (swappiness == SWAPPINESS_ANON_ONLY)
  		return swappiness;
  
@@ -50502,709 +49103,6 @@ index 37262ccb4dc26ea495363c3c3b3430acabbf1a45..c579d81cea55e260700cefee7b0dac8c
  		return 0;
  
  	trace_android_vh_tune_swappiness(&swappiness);
-@@ -4898,6 +5517,116 @@ static int isolate_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
- 	return 0;
- }
- 
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+/* MiCode mi_async_reclaim, limited to the second MGLRU pass. Transfer
-+ * one existing isolation reference, never borrow bits from folio flags.
-+ */
-+static struct workqueue_struct *mi_retry_wq;
-+static atomic_t mi_retry_busy = ATOMIC_INIT(0);
-+static struct folio *mi_retry_folio;
-+static struct mem_cgroup *mi_retry_cg;
-+static bool mi_retry_enabled = true;
-+static atomic64_t mi_retry_queued, mi_retry_removed, mi_retry_returned;
-+
-+static bool mi_retry_cold(struct folio *f)
-+{
-+	return !folio_test_large(f) && folio_is_file_lru(f) && !folio_test_anon(f) &&
-+	       !folio_test_swapcache(f) && !folio_test_dirty(f) && !folio_test_writeback(f) &&
-+	       !folio_test_active(f) && !folio_test_referenced(f) && !folio_test_workingset(f) &&
-+	       !folio_test_private(f) && !folio_mapped(f) && !folio_contain_hwpoisoned_page(f) &&
-+	       folio_evictable(f);
-+}
-+
-+static bool mi_retry_allowed(struct mem_cgroup *cg)
-+{
-+	return cg && mem_cgroup_online(cg) && !mem_cgroup_below_min(NULL, cg) &&
-+	       !mem_cgroup_below_low(NULL, cg);
-+}
-+
-+static void mi_retry_worker(struct work_struct *work)
-+{
-+	struct folio *f = mi_retry_folio;
-+	struct mem_cgroup *cg = mi_retry_cg;
-+	bool removed = false;
-+	unsigned int flags = memalloc_noreclaim_save();
-+
-+	if (READ_ONCE(mi_retry_enabled) && mi_retry_allowed(cg) && folio_trylock(f)) {
-+		struct address_space *mapping = folio_mapping(f);
-+
-+		if (mapping && mi_retry_cold(f) && folio_memcg(f) == cg)
-+			removed = remove_mapping(mapping, f) != 0;
-+		folio_unlock(f);
-+	}
-+	if (removed) {
-+		atomic64_inc(&mi_retry_removed);
-+		folio_put(f);
-+	} else {
-+		atomic64_inc(&mi_retry_returned);
-+		folio_putback_lru(f);
-+	}
-+	mem_cgroup_put(cg);
-+	memalloc_noreclaim_restore(flags);
-+	atomic_set_release(&mi_retry_busy, 0);
-+}
-+
-+static DECLARE_DELAYED_WORK(mi_retry_work, mi_retry_worker);
-+
-+static bool mi_retry_locked(struct folio *f, struct mem_cgroup *cg,
-+			    struct scan_control *sc)
-+{
-+	struct workqueue_struct *wq = smp_load_acquire(&mi_retry_wq);
-+	struct list_head *prev;
-+
-+	if (!wq || !READ_ONCE(mi_retry_enabled) || !folio_test_locked(f) ||
-+	    sc->order || sc->target_mem_cgroup || sc->proactive || sc->hibernation_mode ||
-+	    sc->priority < DEF_PRIORITY - 2 || (sc->gfp_mask & GFP_KERNEL) != GFP_KERNEL ||
-+	    sc->memcg_low_reclaim || sc->memcg_full_walk || !current->mm ||
-+	    (current->flags & (PF_KTHREAD | PF_EXITING)) || !mi_retry_cold(f) ||
-+	    !mi_retry_allowed(cg) || (sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC)) ||
-+	    atomic_cmpxchg_acquire(&mi_retry_busy, 0, 1))
-+		return false;
-+	if (!mem_cgroup_tryget_online(cg))
-+		goto failed;
-+	prev = f->lru.prev;
-+	list_del_init(&f->lru);
-+	mi_retry_folio = f;
-+	mi_retry_cg = cg;
-+	if (queue_delayed_work(wq, &mi_retry_work, 1)) {
-+		atomic64_inc(&mi_retry_queued);
-+		return true;
-+	}
-+	list_add(&f->lru, prev);
-+	mem_cgroup_put(cg);
-+failed:
-+	atomic_set_release(&mi_retry_busy, 0);
-+	return false;
-+}
-+
-+static ssize_t mi_async_reclaim_show(struct kobject *k, struct kobj_attribute *a,
-+				     char *buf)
-+{
-+	return sysfs_emit(buf, "enabled=%u ready=%u busy=%d queued=%lld removed=%lld returned=%lld\n",
-+			  (unsigned int)READ_ONCE(mi_retry_enabled),
-+			  (unsigned int)!!smp_load_acquire(&mi_retry_wq),
-+			  atomic_read(&mi_retry_busy), atomic64_read(&mi_retry_queued),
-+			  atomic64_read(&mi_retry_removed), atomic64_read(&mi_retry_returned));
-+}
-+
-+static ssize_t mi_async_reclaim_store(struct kobject *k, struct kobj_attribute *a,
-+				      const char *buf, size_t len)
-+{
-+	bool enable;
-+
-+	if (kstrtobool(buf, &enable))
-+		return -EINVAL;
-+	if (enable && !smp_load_acquire(&mi_retry_wq))
-+		return -ENODEV;
-+	WRITE_ONCE(mi_retry_enabled, enable);
-+	return len;
-+}
-+static struct kobj_attribute mi_async_reclaim_attr = __ATTR_RW(mi_async_reclaim);
-+#endif
-+
- static int evict_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
- 			struct scan_control *sc, int swappiness)
- {
-@@ -4949,6 +5678,10 @@ retry:
- 		if (!folio_evictable(folio))
- 			continue;
- 
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+		if (skip_retry && type == LRU_GEN_FILE && mi_retry_locked(folio, memcg, sc))
-+			continue;
-+#endif
- 		/* retry folios that may have missed folio_rotate_reclaimable() */
- 		if (!skip_retry && !folio_test_active(folio) && !folio_mapped(folio) &&
- 		    !folio_test_dirty(folio) && !folio_test_writeback(folio)) {
-@@ -5177,6 +5910,245 @@ check_abort:
- 	return nr_to_scan < 0;
- }
- 
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+/*
-+ * Inspired by the kshrink_slabd experiment in Melt (marble v5.3).
-+ * Never bypass shrink_slab() via a global hook. Only a non-root MGLRU
-+ * tail scan after the allocator's page target has already been met may
-+ * move to the worker. Do not borrow the caller's scan_control or credit
-+ * pages reclaimed later to the allocation currently in progress.
-+ */
-+#define ROTHKO_SLAB_SLOW_NS	(1ULL * NSEC_PER_MSEC)
-+#define ROTHKO_SLAB_HOT_NS	(1000ULL * NSEC_PER_MSEC)
-+
-+struct rothko_slab_sample {
-+	atomic64_t calls;
-+	atomic64_t ns;
-+	atomic64_t slow;
-+};
-+
-+struct rothko_slab_job {
-+	struct mem_cgroup *memcg;
-+	gfp_t gfp;
-+	int nid;
-+	int priority;
-+	u64 queued_at;
-+};
-+
-+static struct rothko_slab_sample rothko_root_sample, rothko_group_sample;
-+static struct rothko_slab_sample rothko_tail_sample, rothko_work_sample;
-+static struct workqueue_struct *rothko_slab_wq;
-+static DEFINE_SPINLOCK(rothko_slab_lock);
-+static struct rothko_slab_job rothko_slab_job;
-+static bool rothko_slab_busy;
-+static unsigned int rothko_slab_mode __read_mostly = 1;
-+static u64 rothko_slab_hot_until;
-+static atomic64_t rothko_slab_eligible = ATOMIC64_INIT(0);
-+static atomic64_t rothko_slab_queued = ATOMIC64_INIT(0);
-+static atomic64_t rothko_slab_fallback = ATOMIC64_INIT(0);
-+static atomic64_t rothko_slab_skipped = ATOMIC64_INIT(0);
-+static atomic64_t rothko_slab_wait_ns = ATOMIC64_INIT(0);
-+static atomic64_t rothko_slab_pages = ATOMIC64_INIT(0);
-+
-+static void rothko_slab_record(struct rothko_slab_sample *s, u64 elapsed)
-+{
-+	atomic64_inc(&s->calls);
-+	atomic64_add(elapsed, &s->ns);
-+	if (elapsed >= ROTHKO_SLAB_SLOW_NS)
-+		atomic64_inc(&s->slow);
-+}
-+
-+static bool rothko_slab_direct(struct scan_control *sc)
-+{
-+	return !sc->target_mem_cgroup && !sc->proactive &&
-+	       !sc->hibernation_mode && current->mm &&
-+	       !(current->flags & (PF_KTHREAD | PF_EXITING));
-+}
-+
-+static bool rothko_slab_tail(struct scan_control *sc, struct mem_cgroup *memcg)
-+{
-+	return memcg && !mem_cgroup_is_root(memcg) &&
-+	       sc->nr_to_reclaim && sc->nr_reclaimed >= sc->nr_to_reclaim &&
-+	       !sc->order && sc->priority >= DEF_PRIORITY - 2 &&
-+	       !sc->memcg_low_reclaim && !sc->memcg_full_walk &&
-+	       !sc->compaction_ready && !sc->file_is_tiny &&
-+	       (sc->gfp_mask & GFP_KERNEL) == GFP_KERNEL &&
-+	       !(sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC |
-+				 __GFP_NORETRY | __GFP_RETRY_MAYFAIL)) &&
-+	       !fatal_signal_pending(current) && !tsk_is_oom_victim(current) &&
-+	       mem_cgroup_online(memcg) && !mem_cgroup_below_min(NULL, memcg) &&
-+	       !mem_cgroup_below_low(NULL, memcg);
-+}
-+
-+static void rothko_slab_worker(struct work_struct *work)
-+{
-+	const struct rothko_slab_job job = rothko_slab_job;
-+	struct reclaim_state rs = {};
-+	unsigned int flags;
-+	u64 start = ktime_get_ns();
-+
-+	atomic64_add(start - job.queued_at, &rothko_slab_wait_ns);
-+	if (node_online(job.nid) && mem_cgroup_online(job.memcg) &&
-+	    !mem_cgroup_below_min(NULL, job.memcg) &&
-+	    !mem_cgroup_below_low(NULL, job.memcg)) {
-+		fs_reclaim_acquire(job.gfp);
-+		flags = memalloc_noreclaim_save();
-+		set_task_reclaim_state(current, &rs);
-+		shrink_slab(job.gfp, job.nid, job.memcg, job.priority);
-+		set_task_reclaim_state(current, NULL);
-+		memalloc_noreclaim_restore(flags);
-+		fs_reclaim_release(job.gfp);
-+		atomic64_add(rs.reclaimed, &rothko_slab_pages);
-+		rothko_slab_record(&rothko_work_sample, ktime_get_ns() - start);
-+	} else {
-+		atomic64_inc(&rothko_slab_skipped);
-+	}
-+	mem_cgroup_put(job.memcg);
-+	spin_lock(&rothko_slab_lock);
-+	WRITE_ONCE(rothko_slab_busy, false);
-+	spin_unlock(&rothko_slab_lock);
-+}
-+
-+static DECLARE_WORK(rothko_slab_work, rothko_slab_worker);
-+
-+/* A single outstanding job. A failed submission always runs inline. */
-+static bool rothko_slab_submit(struct scan_control *sc, int nid,
-+			       struct mem_cgroup *memcg, u64 now)
-+{
-+	struct workqueue_struct *wq = smp_load_acquire(&rothko_slab_wq);
-+	bool queued = false, put = false;
-+
-+	if (!wq || !spin_trylock(&rothko_slab_lock)) {
-+		atomic64_inc(&rothko_slab_fallback);
-+		return false;
-+	}
-+	if (!rothko_slab_mode || (rothko_slab_mode == 1 &&
-+				  now >= rothko_slab_hot_until))
-+		goto out;
-+	if (rothko_slab_busy || !mem_cgroup_tryget_online(memcg))
-+		goto fallback;
-+
-+	rothko_slab_job = (struct rothko_slab_job) {
-+		.gfp = sc->gfp_mask, .nid = nid, .priority = sc->priority,
-+		.memcg = memcg, .queued_at = now,
-+	};
-+	WRITE_ONCE(rothko_slab_busy, true);
-+	queued = queue_work(wq, &rothko_slab_work);
-+	if (queued) {
-+		rothko_slab_hot_until = 0;
-+		atomic64_inc(&rothko_slab_queued);
-+		goto out;
-+	}
-+	WRITE_ONCE(rothko_slab_busy, false);
-+	put = true;
-+fallback:
-+	atomic64_inc(&rothko_slab_fallback);
-+out:
-+	spin_unlock(&rothko_slab_lock);
-+	if (put)
-+		mem_cgroup_put(memcg);
-+	return queued;
-+}
-+
-+static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
-+				     struct mem_cgroup *memcg)
-+{
-+	bool tail;
-+	u64 start, end;
-+
-+	if (!rothko_slab_direct(sc)) {
-+		shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
-+		return;
-+	}
-+	tail = rothko_slab_tail(sc, memcg);
-+	if (tail) {
-+		atomic64_inc(&rothko_slab_eligible);
-+		if (rothko_slab_submit(sc, nid, memcg, ktime_get_ns()))
-+			return;
-+	}
-+	start = ktime_get_ns();
-+	shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
-+	end = ktime_get_ns();
-+	rothko_slab_record(&rothko_group_sample, end - start);
-+	if (!tail)
-+		return;
-+	rothko_slab_record(&rothko_tail_sample, end - start);
-+	/* One slow eligible sample permits at most one subsequent job. */
-+	if (end - start >= ROTHKO_SLAB_SLOW_NS && spin_trylock(&rothko_slab_lock)) {
-+		if (rothko_slab_mode == 1)
-+			rothko_slab_hot_until = end + ROTHKO_SLAB_HOT_NS;
-+		spin_unlock(&rothko_slab_lock);
-+	}
-+}
-+
-+static ssize_t slab_async_mode_show(struct kobject *kobj,
-+				    struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%u\n", READ_ONCE(rothko_slab_mode));
-+}
-+
-+static ssize_t slab_async_mode_store(struct kobject *kobj,
-+				     struct kobj_attribute *attr,
-+				     const char *buf, size_t len)
-+{
-+	unsigned int mode;
-+
-+	if (kstrtouint(buf, 10, &mode) || mode > 2)
-+		return -EINVAL;
-+	if (mode && !smp_load_acquire(&rothko_slab_wq))
-+		return -ENODEV;
-+	spin_lock(&rothko_slab_lock);
-+	WRITE_ONCE(rothko_slab_mode, mode);
-+	rothko_slab_hot_until = 0;
-+	spin_unlock(&rothko_slab_lock);
-+	return len;
-+}
-+
-+static ssize_t slab_async_stats_show(struct kobject *kobj,
-+				     struct kobj_attribute *attr, char *buf)
-+{
-+#define SLAB_COUNT(x) ((long long)atomic64_read(&(x)))
-+#define SLAB_SAMPLE(x) SLAB_COUNT(x.calls), SLAB_COUNT(x.ns), SLAB_COUNT(x.slow)
-+	return sysfs_emit(buf,
-+		"mode=%u ready=%u inflight=%u root_calls=%lld root_ns=%lld root_slow=%lld "
-+		"group_calls=%lld group_ns=%lld group_slow=%lld "
-+		"tail_calls=%lld tail_ns=%lld tail_slow=%lld eligible=%lld "
-+		"queued=%lld fallback=%lld skipped=%lld wait_ns=%lld "
-+		"done=%lld work_ns=%lld work_slow=%lld pages=%lld\n",
-+		READ_ONCE(rothko_slab_mode),
-+		(unsigned int)!!smp_load_acquire(&rothko_slab_wq),
-+		(unsigned int)READ_ONCE(rothko_slab_busy),
-+		SLAB_SAMPLE(rothko_root_sample), SLAB_SAMPLE(rothko_group_sample),
-+		SLAB_SAMPLE(rothko_tail_sample), SLAB_COUNT(rothko_slab_eligible),
-+		SLAB_COUNT(rothko_slab_queued), SLAB_COUNT(rothko_slab_fallback),
-+		SLAB_COUNT(rothko_slab_skipped), SLAB_COUNT(rothko_slab_wait_ns),
-+		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages));
-+#undef SLAB_SAMPLE
-+#undef SLAB_COUNT
-+}
-+
-+static struct kobj_attribute slab_async_mode_attr = __ATTR_RW(slab_async_mode);
-+static struct kobj_attribute slab_async_stats_attr = __ATTR_RO(slab_async_stats);
-+
-+static void __init rothko_slab_init(void)
-+{
-+	struct workqueue_struct *wq;
-+
-+	wq = alloc_ordered_workqueue("rothko_slab", WQ_MEM_RECLAIM);
-+	if (!wq) {
-+		WRITE_ONCE(rothko_slab_mode, 0);
-+		return;
-+	}
-+	smp_store_release(&rothko_slab_wq, wq);
-+}
-+#else
-+static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
-+				     struct mem_cgroup *memcg)
-+{
-+	shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
-+}
-+#endif
-+
- static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
- {
- 	bool success;
-@@ -5205,7 +6177,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
- 
- 	success = try_to_shrink_lruvec(lruvec, sc);
- 
--	shrink_slab(sc->gfp_mask, pgdat->node_id, memcg, sc->priority);
-+	rothko_shrink_group_slab(sc, pgdat->node_id, memcg);
- 
- 	if (!sc->proactive)
- 		vmpressure(sc->gfp_mask, memcg, false, sc->nr_scanned - scanned,
-@@ -5362,7 +6334,15 @@ static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *
- 	if (mem_cgroup_disabled()) {
- 		shrink_one(mem_cgroup_lruvec(NULL, pgdat), sc);
- 	} else {
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+		bool measure = rothko_slab_direct(sc);
-+		u64 start = measure ? ktime_get_ns() : 0;
-+#endif
- 		shrink_root_memcg_slab(sc->gfp_mask, pgdat->node_id, sc->priority);
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+		if (measure)
-+			rothko_slab_record(&rothko_root_sample, ktime_get_ns() - start);
-+#endif
- 		if (sc->nr_reclaimed < sc->nr_to_reclaim)
- 			shrink_many(pgdat, sc);
- 	}
-@@ -5586,7 +6566,209 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
- 
- static struct kobj_attribute lru_gen_enabled_attr = __ATTR_RW(enabled);
- 
-+#ifdef CONFIG_MI_RMAP_EFFICIENCY
-+static ssize_t mi_mapcount_thres_show(struct kobject *kobj,
-+				      struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%u\n", READ_ONCE(mi_rmap_threshold));
-+}
-+
-+static ssize_t mi_mapcount_thres_store(struct kobject *kobj,
-+				       struct kobj_attribute *attr,
-+				       const char *buf, size_t len)
-+{
-+	unsigned int n;
-+
-+	if (kstrtouint(buf, 10, &n) || (n && (n < 16 || n > 4096)))
-+		return -EINVAL;
-+	WRITE_ONCE(mi_rmap_threshold, n);
-+	return len;
-+}
-+
-+static ssize_t mi_rmap_stats_show(struct kobject *kobj,
-+				  struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "activate=%lld keep=%lld\n",
-+			  (long long)atomic64_read(&mi_rmap_activated),
-+			  (long long)atomic64_read(&mi_rmap_kept));
-+}
-+
-+static struct kobj_attribute mi_mapcount_thres_attr = __ATTR_RW(mi_mapcount_thres);
-+static struct kobj_attribute mi_rmap_stats_attr = __ATTR_RO(mi_rmap_stats);
-+#endif
-+
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+/*
-+ * Xiaomi mi_kernel_monitor (MiCode shuntian-x-oss 9e766bdbc268,
-+ * drivers/xiaomi/mi_kernel_monitor/mm/mem.c) accumulates direct reclaim
-+ * within a 48 ms interval per task. Keep a bounded cache rather than
-+ * changing task_struct. Collisions reset a window, never merge two tasks.
-+ * The original direct_reclaim_stats remains independent of this cache.
-+ */
-+#define ROTHKO_DR_WINDOW_NS	(48ULL * NSEC_PER_MSEC)
-+#define ROTHKO_DR_LIMIT_NS	(16ULL * NSEC_PER_MSEC)
-+#define ROTHKO_DR_BITS		8
-+
-+struct rothko_dr_window {
-+	u64 birth;
-+	u64 start;
-+	u64 spent;
-+	pid_t tid;
-+};
-+
-+static struct rothko_dr_window rothko_dr_cache[1U << ROTHKO_DR_BITS];
-+static DEFINE_SPINLOCK(rothko_dr_lock);
-+static atomic64_t rothko_dr_windows = ATOMIC64_INIT(0);
-+static atomic64_t rothko_dr_short = ATOMIC64_INIT(0);
-+static atomic64_t rothko_dr_busy = ATOMIC64_INIT(0);
-+static atomic64_t rothko_dr_throttles = ATOMIC64_INIT(0);
-+static atomic64_t rothko_dr_wait_ns = ATOMIC64_INIT(0);
-+static atomic64_t rothko_ra_until = ATOMIC64_INIT(0);
-+static atomic64_t rothko_ra_trims = ATOMIC64_INIT(0);
-+static atomic64_t rothko_ra_pages = ATOMIC64_INIT(0);
-+static bool rothko_ra_enabled __read_mostly = true;
-+static atomic64_t rothko_dr_calls = ATOMIC64_INIT(0);
-+static atomic64_t rothko_dr_ns = ATOMIC64_INIT(0);
-+static atomic64_t rothko_dr_slow = ATOMIC64_INIT(0);
-+
-+/* Emit only the first threshold crossing per fixed window. */
-+static bool rothko_dr_update(struct rothko_dr_window *w, pid_t tid, u64 birth,
-+			     u64 start, u64 elapsed)
-+{
-+	if (w->tid != tid || w->birth != birth || !w->spent ||
-+	    start - w->start > ROTHKO_DR_WINDOW_NS) {
-+		w->tid = tid;
-+		w->birth = birth;
-+		w->start = start;
-+		w->spent = 0;
-+	}
-+	if (w->spent >= ROTHKO_DR_LIMIT_NS)
-+		return false;
-+	w->spent += elapsed;
-+	return w->spent >= ROTHKO_DR_LIMIT_NS;
-+}
-+
-+static void rothko_account_reclaim(u64 start, u64 end)
-+{
-+	u64 elapsed = end - start;
-+	pid_t tid = current->pid;
-+	bool crossed = false;
-+
-+	atomic64_inc(&rothko_dr_calls);
-+	atomic64_add(elapsed, &rothko_dr_ns);
-+	if (elapsed >= ROTHKO_DR_LIMIT_NS)
-+		atomic64_inc(&rothko_dr_slow);
-+	if (current->flags & PF_KTHREAD)
-+		return;
-+	if (spin_trylock(&rothko_dr_lock)) {
-+		struct rothko_dr_window *w;
-+
-+		w = &rothko_dr_cache[hash_32(tid, ROTHKO_DR_BITS)];
-+		crossed = rothko_dr_update(w, tid, current->start_boottime,
-+					   start, elapsed);
-+		spin_unlock(&rothko_dr_lock);
-+		if (crossed) {
-+			atomic64_inc(&rothko_dr_windows);
-+			if (elapsed < ROTHKO_DR_LIMIT_NS)
-+				atomic64_inc(&rothko_dr_short);
-+		}
-+	} else {
-+		atomic64_inc(&rothko_dr_busy);
-+	}
-+	if ((crossed || elapsed >= ROTHKO_DR_LIMIT_NS) && READ_ONCE(rothko_ra_enabled))
-+		atomic64_set(&rothko_ra_until, end + ROTHKO_DR_WINDOW_NS);
-+}
-+
-+/* Limit only speculative growth. Never change the per-file configuration,
-+ * or cut below the pages explicitly requested by the current read.
-+ */
-+unsigned long rothko_reclaim_ra_limit(unsigned long limit, unsigned long request)
-+{
-+	unsigned long high = 0, adjusted;
-+	struct zone *zone;
-+	u32 appid;
-+
-+	if (!READ_ONCE(rothko_ra_enabled) || !request || limit <= 8 ||
-+	    request >= limit || READ_ONCE(current->policy) != SCHED_NORMAL ||
-+	    task_nice(current) < 10 || (current->flags & PF_KTHREAD))
-+		return limit;
-+	appid = __kuid_val(current_uid()) % 100000;
-+	if (appid < 10000 || appid >= 20000 ||
-+	    ktime_get_ns() >= (u64)atomic64_read(&rothko_ra_until))
-+		return limit;
-+	for_each_populated_zone(zone)
-+		high += high_wmark_pages(zone);
-+	if (global_zone_page_state(NR_FREE_PAGES) >= high)
-+		return limit;
-+	adjusted = max(request, max(8UL, limit / 2));
-+	atomic64_inc(&rothko_ra_trims);
-+	atomic64_add(limit - adjusted, &rothko_ra_pages);
-+	return adjusted;
-+}
-+
-+static ssize_t reclaim_ra_enabled_show(struct kobject *kobj,
-+				       struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "%u\n", READ_ONCE(rothko_ra_enabled));
-+}
-+
-+static ssize_t reclaim_ra_enabled_store(struct kobject *kobj,
-+					struct kobj_attribute *attr,
-+					const char *buf, size_t count)
-+{
-+	bool enabled;
-+
-+	if (kstrtobool(buf, &enabled))
-+		return -EINVAL;
-+	WRITE_ONCE(rothko_ra_enabled, enabled);
-+	if (!enabled)
-+		atomic64_set(&rothko_ra_until, 0);
-+	return count;
-+}
-+
-+static ssize_t reclaim_window_stats_show(struct kobject *kobj,
-+					 struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "windows=%lld short_only=%lld busy=%lld "
-+			  "throttles=%lld wait_ns=%lld ra_trims=%lld ra_limit_pages=%lld\n",
-+			  (long long)atomic64_read(&rothko_dr_windows),
-+			  (long long)atomic64_read(&rothko_dr_short),
-+			  (long long)atomic64_read(&rothko_dr_busy),
-+			  (long long)atomic64_read(&rothko_dr_throttles),
-+			  (long long)atomic64_read(&rothko_dr_wait_ns),
-+			  (long long)atomic64_read(&rothko_ra_trims),
-+			  (long long)atomic64_read(&rothko_ra_pages));
-+}
-+
-+static struct kobj_attribute reclaim_ra_enabled_attr = __ATTR_RW(reclaim_ra_enabled);
-+static struct kobj_attribute reclaim_window_stats_attr = __ATTR_RO(reclaim_window_stats);
-+
-+static ssize_t direct_reclaim_stats_show(struct kobject *kobj,
-+					 struct kobj_attribute *attr, char *buf)
-+{
-+	return sysfs_emit(buf, "calls=%lld total_ns=%lld ge_16ms=%lld\n",
-+			  (long long)atomic64_read(&rothko_dr_calls),
-+			  (long long)atomic64_read(&rothko_dr_ns),
-+			  (long long)atomic64_read(&rothko_dr_slow));
-+}
-+
-+static struct kobj_attribute direct_reclaim_stats_attr =
-+	__ATTR_RO(direct_reclaim_stats);
-+#endif
-+
- static struct attribute *lru_gen_attrs[] = {
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	&mi_async_reclaim_attr.attr,
-+	&slab_async_mode_attr.attr,
-+	&slab_async_stats_attr.attr,
-+	&direct_reclaim_stats_attr.attr,
-+	&reclaim_window_stats_attr.attr,
-+	&reclaim_ra_enabled_attr.attr,
-+#endif
-+#ifdef CONFIG_MI_RMAP_EFFICIENCY
-+	&mi_mapcount_thres_attr.attr,
-+	&mi_rmap_stats_attr.attr,
-+#endif
- 	&lru_gen_min_ttl_attr.attr,
- 	&lru_gen_enabled_attr.attr,
- 	NULL
-@@ -6045,8 +7227,17 @@ static int __init init_lru_gen(void)
- 	BUILD_BUG_ON(MIN_NR_GENS + 1 >= MAX_NR_GENS);
- 	BUILD_BUG_ON(BIT(LRU_GEN_WIDTH) <= MAX_NR_GENS);
- 
--	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group))
-+	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group)) {
- 		pr_err("lru_gen: failed to create sysfs group\n");
-+		return 0;
-+	}
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	rothko_slab_init();
-+	smp_store_release(&mi_retry_wq,
-+			  alloc_ordered_workqueue("mi_async_reclaim", WQ_MEM_RECLAIM));
-+	if (!mi_retry_wq)
-+		WRITE_ONCE(mi_retry_enabled, false);
-+#endif
- 
- 	debugfs_create_file_aux_num("lru_gen", 0644, NULL, NULL, false,
- 				    &lru_gen_rw_fops);
-@@ -6856,6 +8047,9 @@ static bool allow_direct_reclaim(pg_data_t *pgdat)
- static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
- 					nodemask_t *nodemask)
- {
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	u64 wait_start;
-+#endif
- 	struct zoneref *z;
- 	struct zone *zone;
- 	pg_data_t *pgdat = NULL;
-@@ -6914,6 +8108,9 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
- 
- 	/* Account for the throttling */
- 	count_vm_event(PGSCAN_DIRECT_THROTTLE);
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	wait_start = ktime_get_ns();
-+#endif
- 
- 	/*
- 	 * If the caller cannot enter the filesystem, it's possible that it
-@@ -6931,6 +8128,10 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
- 		wait_event_killable(zone->zone_pgdat->pfmemalloc_wait,
- 			allow_direct_reclaim(pgdat));
- 
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	atomic64_inc(&rothko_dr_throttles);
-+	atomic64_add(ktime_get_ns() - wait_start, &rothko_dr_wait_ns);
-+#endif
- 	if (fatal_signal_pending(current))
- 		return true;
- 
-@@ -6955,6 +8156,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
- 	};
- 	bool skip_swap = false;
- 	int prio = 0;
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	u64 reclaim_start;
-+#endif
- 
- 	/*
- 	 * scan_control uses s8 fields for order, priority, and reclaim_idx.
-@@ -6979,7 +8183,13 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
- 	trace_mm_vmscan_direct_reclaim_begin(order, sc.gfp_mask);
- 	trace_android_vh_direct_reclaim_begin(&prio);
- 
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	reclaim_start = ktime_get_ns();
-+#endif
- 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
-+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-+	rothko_account_reclaim(reclaim_start, ktime_get_ns());
-+#endif
- 
- 	trace_android_vh_direct_reclaim_end(prio);
- 	trace_mm_vmscan_direct_reclaim_end(nr_reclaimed);
-@@ -7525,7 +8735,10 @@ restart:
- 		goto restart;
- 	}
- 
--	if (!sc.nr_reclaimed)
-+	/* ACK 7.3: boosted reclaim cannot queue I/O. A miss in this
-+	 * limited pass must not disable later background reclaim.
-+	 */
-+	if (!sc.nr_reclaimed && !boosted)
- 		atomic_inc(&pgdat->kswapd_failures);
- 
- out:
-@@ -7810,6 +9023,7 @@ void wakeup_kswapd(struct zone *zone, gfp_t gfp_flags, int order,
- 		return;
- 	}
- 
-+	rothko_mem_wakeup();
- 	trace_mm_vmscan_wakeup_kswapd(pgdat->node_id, highest_zoneidx, order,
- 				      gfp_flags);
- 	wake_up_interruptible(&pgdat->kswapd_wait);
 diff --git a/mm/workingset.c b/mm/workingset.c
 index 4d668fd89afbb1a0a50d0f921d071d8b97c9137b..f29ae258b59a7713d4e23672aa78c23c3473f66e 100644
 --- a/mm/workingset.c
@@ -51266,6 +49164,23 @@ index 4d668fd89afbb1a0a50d0f921d071d8b97c9137b..f29ae258b59a7713d4e23672aa78c23c
  /**
   * workingset_test_recent - tests if the shadow entry is for a folio that was
   * recently evicted. Also fills in @workingset with the value unpacked from
+diff --git a/scripts/setlocalversion b/scripts/setlocalversion
+index d18586c39a89fa203e90116930f3d7dc6baaec42..4c5547bb70128cfc14316e4d1455ed8ef13c2324 100755
+--- a/scripts/setlocalversion
++++ b/scripts/setlocalversion
+@@ -192,6 +192,12 @@ if ! test -e ${objtree}/include/config/auto.conf; then
+ fi
+ 
+ rothko_release=$(sed -n 's/^CONFIG_ROTHKO_KERNEL_RELEASE=//p' "${objtree}/include/config/auto.conf")
++# Keep the real patchlevel for Kbuild, report the selected board
++# release verbatim even in an exported source tree without .git.
++if test "$rothko_release" = "-CLANNAD-20270101"; then
++	echo "${KERNELVERSION}${rothko_release}"
++	exit 0
++fi
+ if test -n "$rothko_release"; then
+ 	# CONFIG_ROTHKO_KERNEL_RELEASE is a suffix template: {GIT_SHA} is replaced
+ 	# with the 12-character HEAD SHA at build time, and KERNELVERSION comes
 diff --git a/tools/testing/selftests/mm/hmm-tests.c b/tools/testing/selftests/mm/hmm-tests.c
 index 0f917628bfe947de8e8633114642ed00ab49d161..302792f7646b85e15c0c10ca76fa21083e8d08cc 100644
 --- a/tools/testing/selftests/mm/hmm-tests.c

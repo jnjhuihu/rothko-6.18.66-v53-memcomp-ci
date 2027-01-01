@@ -12,17 +12,17 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/pagemap.h>
-#include <linux/rothko_os4.h>
 #include <linux/sched.h>
 #include <linux/sched/rt.h>
 #include <linux/vmstat.h>
 #include <trace/hooks/mm.h>
+#include "internal.h"
 
 #define FA_UID_BASE	10000U
 #define FA_UID_COUNT	512U
 
 static bool enable __read_mostly = true;
-static bool ra_close_large_folio_enable __read_mostly = true;
+static bool ra_close_large_folio_enable __read_mostly;
 static bool ra_ready __read_mostly;
 static DECLARE_BITMAP(fault_around_bitmap, FA_UID_COUNT);
 static bool have_exclusions __read_mostly;
@@ -50,7 +50,7 @@ static bool pressure_background(void)
 
 	rcu_read_lock();
 	group = task_cgroup(current, cpuset_cgrp_id);
-	len = cgroup_name(group, name, sizeof(name));
+	len = group ? cgroup_name(group, name, sizeof(name)) : -ENOENT;
 	rcu_read_unlock();
 	return len == sizeof("background") - 1 && !strcmp(name, "background");
 }
@@ -92,7 +92,9 @@ static void erofs_bypass(void *unused, struct readahead_control *rac,
 	if (!READ_ONCE(ra_ready) || !READ_ONCE(enable) ||
 	    !READ_ONCE(ra_close_large_folio_enable) || *bypass)
 		return;
-	if (rac->mapping->host->i_sb->s_magic == EROFS_SUPER_MAGIC_V1) {
+	if (rac && rac->mapping && rac->mapping->host &&
+	    rac->mapping->host->i_sb &&
+	    rac->mapping->host->i_sb->s_magic == EROFS_SUPER_MAGIC_V1) {
 		*bypass = true;
 		atomic64_inc(&erofs_skips);
 	}
@@ -160,6 +162,7 @@ static int ra_stats_get(char *buf, const struct kernel_param *kp)
 
 static const struct kernel_param_ops fa_ops = { .set = fa_set, .get = fa_get };
 static const struct kernel_param_ops ra_stats_ops = { .get = ra_stats_get };
+MODULE_PARM_DESC(enable, "Enable background readahead and selected exclusions");
 module_param(enable, bool, 0600);
 module_param(ra_close_large_folio_enable, bool, 0600);
 module_param_cb(fault_around, &fa_ops, NULL, 0600);

@@ -539,11 +539,12 @@ void zap_page_range_single_batched(struct mmu_gather *tlb,
 int folio_unmap_invalidate(struct address_space *mapping, struct folio *folio,
 			   gfp_t gfp);
 
+#ifdef CONFIG_ROTHKO_DYNAMIC_READAHEAD
+unsigned long rothko_ra_cap(unsigned long window, unsigned long limit,
+			    unsigned long requested);
+#endif
 void page_cache_ra_order(struct readahead_control *, struct file_ra_state *);
 void force_page_cache_ra(struct readahead_control *, unsigned long nr);
-#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
-unsigned long rothko_reclaim_ra_limit(unsigned long limit, unsigned long request);
-#endif
 static inline void force_page_cache_readahead(struct address_space *mapping,
 		struct file *file, pgoff_t index, unsigned long nr_to_read)
 {
@@ -1845,5 +1846,9 @@ static inline void mod_lruvec_state_memcg_only(struct lruvec *lruvec,
 
 /* mmap_lock.c */
 void mmdrop_async(struct mm_struct *mm);
+
+#ifdef CONFIG_ROTHKO_MI_RECLAIM
+bool mi_reclaim_file_first(gfp_t gfp, int order);
+#endif
 
 #endif	/* __MM_INTERNAL_H */

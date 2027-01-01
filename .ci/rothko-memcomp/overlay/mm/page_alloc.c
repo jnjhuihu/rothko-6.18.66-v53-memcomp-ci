@@ -17,9 +17,10 @@
 
 #include <linux/stddef.h>
 #include <linux/mm.h>
-#include <linux/rothko_os4.h>
+#ifdef CONFIG_ROTHKO_MI_WMARK
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
+#endif
 #include <linux/highmem.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
@@ -360,8 +361,7 @@ const char * const migratetype_names[MIGRATE_TYPES] = {
 int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
 static int watermark_boost_factor __read_mostly = 15000;
-/* Start background reclaim slightly earlier on application bursts. */
-static int watermark_scale_factor = IS_ENABLED(CONFIG_MEMCOMP) ? 20 : 10;
+static int watermark_scale_factor = 10;
 int defrag_mode;
 
 /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
@@ -4310,15 +4310,6 @@ retry:
 check_alloc_wmark:
 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
 		trace_android_vh_get_page_wmark(alloc_flags, &mark);
-#ifdef CONFIG_ROTHKO_XIAOMI_PROC_NODES
-		if (!order && (alloc_flags & ALLOC_WMARK_MASK) == ALLOC_WMARK_LOW &&
-		    mark == low_wmark_pages(zone) && rothko_scene_active()) {
-			unsigned long floor = min_wmark_pages(zone);
-
-			if (mark > floor)
-				mark -= min(mark / 4, mark - floor);
-		}
-#endif
 		if (!zone_watermark_fast(zone, order, mark,
 				       ac->highest_zoneidx, alloc_flags,
 				       gfp_mask)) {
@@ -4854,12 +4845,10 @@ __alloc_pages_direct_reclaim(gfp_t gfp_mask, unsigned int order,
 	unsigned long pflags;
 	bool drained = false;
 	bool skip_pcp_drain = false;
-	u64 mi_start = 0;
 	u64 stime = 0;
 
 	trace_android_vh_mm_direct_reclaim_enter(order);
 	trace_android_vh_mm_direct_reclaim_start(&stime);
-	mi_start = rothko_mem_start();
 	psi_memstall_enter(&pflags);
 	*did_some_progress = __perform_reclaim(gfp_mask, order, ac);
 	if (unlikely(!(*did_some_progress)))
@@ -4886,7 +4875,6 @@ retry:
 out:
 	psi_memstall_leave(&pflags);
 	trace_android_vh_mm_direct_reclaim_exit(*did_some_progress, retry_times);
-	rothko_mem_finish(ROTHKO_MEM_DIRECT, mi_start);
 	trace_android_vh_mm_direct_reclaim_end(order, stime);
 	return page;
 }
@@ -5165,7 +5153,6 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 	unsigned long alloc_start = jiffies;
 	unsigned long pages_reclaimed = 0;
 	int retry_loop_count = 0;
-	u64 mi_start = 0;
 	u64 stime = 0;
 	bool should_alloc_retry = false;
 	bool pfmemalloc_drained = false;
@@ -5202,7 +5189,6 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 		WARN_ON_ONCE(current->flags & PF_MEMALLOC);
 	}
 	trace_android_vh_alloc_pages_slowpath_start(&stime);
-	mi_start = rothko_mem_start();
 
 restart:
 	compaction_retries = 0;
@@ -5526,7 +5512,6 @@ got_pg:
 		page = NULL;
 		goto restart;
 	}
-	rothko_mem_finish(ROTHKO_MEM_SLOW, mi_start);
 	trace_android_vh_alloc_pages_slowpath_end(&gfp_mask, order, alloc_start,
 			stime, did_some_progress, pages_reclaimed, retry_loop_count);
 	return page;
@@ -7016,12 +7001,25 @@ static void setup_per_zone_lowmem_reserve(void)
 	calculate_totalreserve_pages();
 }
 
+#ifdef CONFIG_ROTHKO_MI_WMARK
 static unsigned int mi_extra_kb;
+
+static unsigned long mi_zone_extra(unsigned long pages, unsigned long managed,
+				   unsigned long total)
+{
+	if (!pages || !total)
+		return 0;
+	return div64_ul((u64)pages * managed, total);
+}
+#endif
 
 static void __setup_per_zone_wmarks(void)
 {
-	unsigned long extra = READ_ONCE(mi_extra_kb) >> (PAGE_SHIFT - 10);
-	unsigned long total = max(1UL, totalram_pages());
+#ifdef CONFIG_ROTHKO_MI_WMARK
+	unsigned long total = totalram_pages();
+	unsigned long extra = min_t(unsigned long,
+		READ_ONCE(mi_extra_kb) >> (PAGE_SHIFT - 10), total >> 5);
+#endif
 	unsigned long pages_min = min_free_kbytes >> (PAGE_SHIFT - 10);
 	unsigned long lowmem_pages = 0;
 	struct zone *zone;
@@ -7072,10 +7070,12 @@ static void __setup_per_zone_wmarks(void)
 				      watermark_scale_factor, 10000));
 
 		zone->watermark_boost = 0;
-		zone->_watermark[WMARK_LOW] = min_wmark_pages(zone) + tmp;
+		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
+#ifdef CONFIG_ROTHKO_MI_WMARK
 		if (extra)
 			zone->_watermark[WMARK_LOW] +=
-				div64_ul((u64)extra * zone_managed_pages(zone), total);
+				mi_zone_extra(extra, zone_managed_pages(zone), total);
+#endif
 		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
 		trace_mm_setup_per_zone_wmarks(zone);
@@ -7170,7 +7170,7 @@ int __meminit init_per_zone_wmark_min(void)
 }
 postcore_initcall(init_per_zone_wmark_min)
 
-#ifdef CONFIG_ROTHKO_XIAOMI_NODES
+#ifdef CONFIG_ROTHKO_MI_WMARK
 /* Keep the core allocator's MIN, scale and reserve accounting authoritative. */
 static ssize_t extra_free_kbytes_show(struct kobject *k, struct kobj_attribute *a,
 				      char *buf)
@@ -7206,9 +7206,11 @@ static ssize_t extra_free_kbytes_store(struct kobject *k, struct kobj_attribute 
 		       (v[1] != -1 && v[1] != READ_ONCE(watermark_scale_factor))))
 		return -EAGAIN;
 	kb = v[n - 1];
-	if (kb < 0 || kb > cap)
+	if (kb < 0 || (unsigned long)kb > cap)
 		return -ERANGE;
-	if (xchg(&mi_extra_kb, (unsigned int)kb) != kb)
+	if (kb & ((1U << (PAGE_SHIFT - 10)) - 1))
+		return -EINVAL;
+	if (xchg(&mi_extra_kb, (unsigned int)kb) != (unsigned int)kb)
 		setup_per_zone_wmarks();
 	return len;
 }
@@ -7226,7 +7228,6 @@ static int __init mi_wmark_init(void)
 }
 late_initcall(mi_wmark_init);
 #endif
-
 
 /*
  * min_free_kbytes_sysctl_handler - just a wrapper around proc_dointvec() so

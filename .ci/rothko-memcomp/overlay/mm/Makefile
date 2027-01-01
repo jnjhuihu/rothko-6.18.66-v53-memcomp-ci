@@ -80,6 +80,8 @@ endif
 obj-$(CONFIG_SWAP)	+= page_io.o swap_state.o swapfile.o
 obj-$(CONFIG_ZSWAP)	+= zswap.o
 obj-$(CONFIG_MEMCOMP)	+= memcomp.o
+obj-$(CONFIG_ROTHKO_MI_RECLAIM) += mi_reclaim.o
+obj-$(CONFIG_ROTHKO_DYNAMIC_READAHEAD) += dynamic_readahead.o
 obj-$(CONFIG_HAS_DMA)	+= dmapool.o
 obj-$(CONFIG_HUGETLBFS)	+= hugetlb.o
 ifdef CONFIG_CMA
