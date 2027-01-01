@@ -279,8 +279,6 @@ static void n12_42_unregister_panel_info(struct n12_42 *ctx)
 	.vtotal = 2786, \
 }
 static const struct drm_display_mode n12_mode_165 = N12_HIGH_REFRESH_MODE(165);
-static const struct drm_display_mode n12_mode_185 = N12_HIGH_REFRESH_MODE(185);
-static const struct drm_display_mode n12_mode_240 = N12_HIGH_REFRESH_MODE(240);
 #endif
 
 static const struct drm_display_mode * const n12_42_modes[] = {
@@ -288,7 +286,7 @@ static const struct drm_display_mode * const n12_42_modes[] = {
 	&n12_42_performence_mode,
 	&n12_42_performence_mode_144,
 #ifdef CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST
-	&n12_mode_165, &n12_mode_185, &n12_mode_240,
+	&n12_mode_165,
 #endif
 };
 
@@ -311,11 +309,10 @@ static struct mtk_panel_params n12_42_params[] = {
 	N12_42_PARAMS(6944, 0, 560),
 #ifdef CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST
 	/* Scale the stock link rate by fps, rounding PLL MHz up. */
-	N12_42_PARAMS(6061, 0, 642), N12_42_PARAMS(5408, 0, 720),
-	/* 240Hz test mode: same 144Hz DDIC table via Host rate 1868 Mbps/lane. */
-	N12_42_PARAMS(4167, 0, 934),
+	N12_42_PARAMS(6061, 0, 642),
 #endif
 };
+static_assert(ARRAY_SIZE(n12_42_modes) == ARRAY_SIZE(n12_42_params));
 
 static struct n12_42 *n12_42_from_panel(struct drm_panel *panel)
 {
@@ -345,8 +342,6 @@ static int n12_42_param_index(struct drm_display_mode *mode)
 	case 144: return 3;
 #ifdef CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST
 	case 165: return 4;
-	case 185: return 5;
-	case 240: return 6;
 #endif
 	default: return -EINVAL;
 	}

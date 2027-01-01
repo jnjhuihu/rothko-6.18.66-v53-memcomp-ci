@@ -57,3 +57,56 @@ with tempfile.TemporaryDirectory() as tmp:
     exe=f.with_suffix('.exe' if os.name=='nt' else '.out')
     sp.run([os.environ.get('CC','cc'),'-std=gnu11','-O2','-UNDEBUG',str(f),'-o',str(exe)],check=True)
     sp.run([str(exe)],check=True)
+
+# Use the shipped mode and VIS lookup functions in both feature configurations.
+import re
+n12=Path(sys.argv[1])/'drivers/gpu/drm/mediatek/mt6989/n12'
+vis=(n12/'vis_display_ops.c').read_text(encoding='utf-8')
+core=(n12/'n12_42-stock-core.h').read_text(encoding='utf-8')
+assert not re.search(r'(?<!\d)(185|240)(?!\d)',s+vis+core)
+def grab(src,name):
+    i=re.search(r'^(?:static unsigned int|u32|bool) '+name+r'\(',src,re.M).start()
+    return src[i:src.index('\n}',i)+2]+'\n'
+modes=s.split('static const struct drm_display_mode * const n12_42_modes[] = {',1)[1].split('};',1)[0]
+params=s.split('static struct mtk_panel_params n12_42_params[] = {',1)[1].split('};',1)[0]
+assert re.findall(r'&(\w+)',modes)==['n12_42_default_mode','n12_42_middle_mode','n12_42_performence_mode','n12_42_performence_mode_144','n12_mode_165']
+assert re.findall(r'N12_42_PARAMS\((.*?)\)',params)==['16666, 3000, 560','11111, 0, 560','8333, 0, 560','6944, 0, 560','6061, 0, 642']
+mode_test=r"""
+#undef NDEBUG
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+typedef unsigned int u32;
+struct vis_ctx {u32 panel_fps;};
+struct drm_display_mode {int fps;};
+#define drm_mode_vrefresh(x) ((x)->fps)
+#define READ_ONCE(x) (x)
+#if HIGH
+#define CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST 1
+#endif
+#define IS_ENABLED(x) HIGH
+""" + function('n12_42_param_index') + grab(core,'n12_ddic_refresh') + grab(vis,'vis_dsi_get_panel_fps_enum') + grab(vis,'vis_dsi_is_panel_fps_match') + r"""
+int main(void) {
+ int rates[]={60,90,120,144,165};
+ assert(n12_42_param_index(NULL)==-EINVAL);
+ for(int i=0;i<=1000;i++){
+   int idx=-EINVAL;
+   for(int j=0;j<4+HIGH;j++)if(i==rates[j])idx=j;
+   struct drm_display_mode m={i};
+   assert(n12_42_param_index(&m)==idx);
+   assert(n12_ddic_refresh(i)==(HIGH&&i==165?144:i));
+   struct vis_ctx ctx={i};
+   if(idx>=0)assert(vis_dsi_is_panel_fps_match(&ctx,idx+2)&&vis_dsi_get_panel_fps_enum(&ctx)==idx+2);
+   if(i==185||i==240)assert(!vis_dsi_is_panel_fps_match(&ctx,7)&&!vis_dsi_is_panel_fps_match(&ctx,9));
+   if(i==180)assert(vis_dsi_is_panel_fps_match(&ctx,7)&&vis_dsi_get_panel_fps_enum(&ctx)==7);
+ }
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    f=Path(tmp)/'modes.c';f.write_bytes(mode_test.encode())
+    exe=f.with_suffix('.exe' if os.name=='nt' else '.out')
+    for high in (0,1):
+        sp.run([os.environ.get('CC','cc'),'-std=gnu11','-O2','-UNDEBUG','-DHIGH='+str(high),str(f),'-o',str(exe)],check=True)
+        sp.run([str(exe)],check=True)
+print("PASS N12 2002 mode checks, table order, PLL, DDIC and VIS for high refresh off/on")

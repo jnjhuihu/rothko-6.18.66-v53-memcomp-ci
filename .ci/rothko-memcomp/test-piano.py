@@ -123,7 +123,8 @@ static u64 ticks;
 #define lru_gen_enabled() gen
 #define cgroup_reclaim(sc) ((sc)->target_mem_cgroup)
 #define node_online(n) (online)
-#define ktime_get_ns() (ticks+=1000001)
+static u64 step_ns=1000001;
+#define ktime_get_ns() (ticks+=step_ns)
 #define fs_reclaim_acquire(g) (++acquired)
 #define fs_reclaim_release(g) (--acquired)
 #define memalloc_noreclaim_save() (++saved)
@@ -237,12 +238,27 @@ int main(void){
  puts("PASS watermark validation, limits, stale snapshots, reset and 8192 zone splits");
  assert(mi_mapcount_thres_store(NULL,NULL,"1",1)<0 && mi_mapcount_thres_store(NULL,NULL,"4097",4)<0);
  assert(mi_mapcount_thres_store(NULL,NULL,"32",2)==2 && mi_rmap_threshold==32);
- for(int i=0;i<1024;i++) {
-   ks=!(i&1);gen=!(i&2);struct scan_control sc={.priority=i&4?9:12,.order=i&8,.may_unmap=!(i&16),
-    .may_swap=!(i&32),.may_writepage=!(i&64),.proactive=i&128,.hibernation_mode=i&256,.target_mem_cgroup=i&512};
+ for(int i=0;i<4096;i++) {
+   ks=!(i&1);gen=!(i&2);struct scan_control sc={.priority=i&4?5:6,.order=i&8,.may_unmap=!(i&16),
+    .may_swap=!(i&32),.may_writepage=!(i&64),.proactive=i&128,.hibernation_mode=i&256,.target_mem_cgroup=i&512,.file_is_tiny=i&1024,.memcg_low_reclaim=i&2048};
    assert(mi_rmap_begin(&sc)==(i?0:32));
  }
+ ks=gen=1;
+ struct scan_control normal={.may_unmap=1,.may_swap=1,.may_writepage=1};
+ for(int p=0;p<=12;p++){
+   normal.priority=p;
+   assert(mi_rmap_begin(&normal)==(p>=6?32:0));
+ }
+ assert(mi_rmap_lists==8 && mi_rmap_deep==7);
  assert(mi_mapcount_thres_store(NULL,NULL,"0",1)==1 && !mi_rmap_threshold);
+ assert(!mi_rmap_begin(&normal));
+ struct folio hot={.maps=32};
+ unsigned coins=0;
+ for(int n=1;n<=1024;n++){
+   int r=mi_rmap_check(&hot,32,&coins);
+   assert(r==(n%16==0?FOLIOREF_ACTIVATE:FOLIOREF_RECLAIM));
+ }
+ assert(mi_rmap_budget==64 && mi_rmap_activated==64);
  struct folio f={0};unsigned count=0;
  for (int flag=0;flag<64;flag++)for(int maps=0;maps<65;maps++)for(int credit=0;credit<=16;credit++){
    f.maps=maps;f.flags=flag;unsigned c=credit;
@@ -272,7 +288,7 @@ int main(void){
    assert(!cg.refs);
  }
 
- printf("PASS RMAP %u decisions and 1024 eligibility cases, slab %u filters and 768 submissions\n",count,tries);
+ printf("PASS RMAP %u decisions and 4096 eligibility cases, priorities 0-12 and 64/1024 budget, slab %u filters and 768 submissions\n",count,tries);
  struct workqueue_struct wq;
  rothko_slab_wq=&wq;lockok=canqueue=true;rothko_slab_busy=false;
  current->mm=1;current->flags=0;
@@ -294,6 +310,35 @@ int main(void){
    assert(shrinks==before+2+(k==0));
  }
  puts("PASS slab mode transitions, worker completion and reference release");
+ online=1;
+ for(int t=0;t<7;t++){
+   struct mem_cgroup cg={0};
+   struct scan_control sc={.nr_to_reclaim=32,.nr_reclaimed=31,.priority=10,.gfp_mask=3};
+   assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
+   u64 armed=rothko_slab_armed,cold=rothko_slab_cold;
+   step_ns=t==1?999999:1000000;
+   cg.root=t==2;sc.order=t==3;
+   int before=shrinks;
+   rothko_shrink_group_slab(&sc,1,&cg);
+   assert(shrinks==before+1 && !cg.refs && !rothko_slab_busy);
+   bool arm=t==0||t>=4;
+   assert(rothko_slab_armed==armed+arm);
+   if(t==4)ticks+=ROTHKO_SLAB_HOT_NS;
+   if(t==5)assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
+   if(t==6)canqueue=false;
+   sc.order=0;cg.root=0;sc.nr_reclaimed=32;step_ns=500;
+   rothko_shrink_group_slab(&sc,1,&cg);
+   assert(rothko_slab_busy==(t==0) && cg.refs==(t==0));
+   assert(rothko_slab_cold==cold+(t!=0&&t!=6));
+   if(!t){
+     rothko_slab_worker(NULL);
+     assert(!cg.refs && !rothko_slab_busy);
+     rothko_shrink_group_slab(&sc,1,&cg);
+     assert(!cg.refs && !rothko_slab_busy && shrinks==before+3);
+   }else assert(shrinks==before+2 && !cg.refs);
+   canqueue=true;
+ }
+ puts("PASS slab pre-target detection, 1 ms boundary, single-use, expiry, reset and inline fallback");
  return 0;
 }
 """

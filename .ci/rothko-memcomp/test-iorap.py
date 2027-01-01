@@ -77,14 +77,20 @@ struct iorap2_event {int unused;};
 #define mutex_unlock(m) ((void)0)
 #define spin_lock_irqsave(m,f) ((void)(&(f)))
 #define spin_unlock_irqrestore(m,f) ((void)0)
-#define rcu_read_lock() ((void)0)
-#define rcu_read_unlock() ((void)0)
+static int rcu_depth;
+#define rcu_read_lock() assert(++rcu_depth==1)
+#define rcu_read_unlock() assert(--rcu_depth==0)
 #define task_uid(t) ((t)->uid)
 #define task_tgid(t) ((t)->tgid)
 #define task_pid(t) ((t)->tid)
 #define pid_vnr(p) ((p)->nr)
 #define pid_alive(t) (true)
-#define pid_task(x,kind) (x)
+#define pid_task(x,kind) mock_task(x)
+#define GLOBAL_ROOT_UID 0
+#define NSEC_PER_MSEC 1000000ULL
+static u64 now;
+static unsigned sleeps,scenario;
+#define ktime_get_ns() now
 #define kvzalloc(n,flags) (fail_alloc?NULL:calloc(1,n))
 #define kvfree(c) free(c)
 #define fput(x) ((void)0)
@@ -93,8 +99,22 @@ struct iorap2_event {int unused;};
 #define mi_clear_hot(uid,name) ((void)0)
 static struct task_struct tasks[10];
 static struct pid ids[10];
-static struct task_struct *find_vpid(u32 nr) {
-    return nr>=100 && nr<110 ? &tasks[nr-100] : NULL;
+static struct pid recycled={100,0};
+static bool reuse;
+static struct pid *find_vpid(u32 nr) {
+    if(nr==100 && reuse)return &recycled;
+    return nr>=100 && nr<110 ? &ids[nr-100] : NULL;
+}
+static struct task_struct *mock_task(struct pid *p) {
+    if(!p || (reuse && p==ids))return NULL;
+    return &tasks[p->nr-100];
+}
+static void usleep_range(unsigned lo,unsigned hi) {
+    assert(!rcu_depth && ids[0].refs && lo==250 && hi==500 && ++sleeps<=4);
+    now+=scenario==8?2500000:500000;
+    if(sleeps==scenario && scenario<=4)tasks[0].uid=10101;
+    if(scenario==5)tasks[0].uid=10202;
+    if(scenario==6){reuse=true;tasks[0].tid=&recycled;tasks[0].uid=10101;}
 }
 static struct pid *get_pid(struct pid *p) {if (p) p->refs++;return p;}
 static void put_pid(struct pid *p) {if (p) {assert(p->refs);p->refs--;}}
@@ -194,6 +214,27 @@ int main(void) {
     assert(stop_mismatch==8192 && start_not_found==4096);
     assert(start_uid_mismatch==8192 && uid_mismatch_thread==4096 && uid_mismatch_leader==4096);
     printf("PASS 4096 two-slot cycles: deadlines, wraparound, timeout outcomes, abort/finish/clear, PID reuse, UID checks, allocation and references\n");
+    for(scenario=1;scenario<=8;scenario++){
+        sleeps=0;reuse=false;pending=false;tasks[0].uid=0;tasks[0].tid=&ids[0];
+        assert(!iorap2_owner_tgid(100,10101,NULL) && !sleeps);
+        int ret=cmd(1,100,"uid");
+        if(scenario<=4){
+            assert(!ret && sleeps==scenario && iorap2_nr_active==1);
+            assert(!cmd(1,101,"uid") && iorap2_nr_active==1);
+            assert(!cmd(5,100,"uid"));
+        }else{
+            assert(ret==-ESRCH && sleeps==(scenario==7?4:1));
+        }
+        assert(!rcu_depth && !recycled.refs);
+        empty_slots();
+    }
+    assert(uid_retry==8 && uid_recovered==4 && uid_retry_gone==1 && uid_retry_failed==3);
+    sleeps=0;tasks[0].uid=10101;tasks[1].uid=0;
+    assert(cmd(1,101,"uid")==-ESRCH && !sleeps);
+    tasks[1].uid=10101;tasks[0].uid=10202;
+    assert(cmd(1,100,"uid")==-ESRCH && !sleeps);
+    empty_slots();
+    puts("PASS UID transitions, bounded wait outside RCU, stale PID, unrelated UID, stop and thread rejection");
     return 0;
 }
 """

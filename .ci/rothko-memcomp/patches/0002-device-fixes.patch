@@ -255,11 +255,87 @@ index e755163856203274e44bf3d5c44fd6727ec9ae33..8b1ddf95a9d3051b0a19b78451254ee6
  
  	extcon->edev = devm_extcon_dev_allocate(dev, usb_extcon_cable);
  	if (IS_ERR(extcon->edev))
+diff --git a/drivers/gpu/drm/mediatek/mt6989/Kconfig b/drivers/gpu/drm/mediatek/mt6989/Kconfig
+index bd33102279658a980e313a76bccf0969c44ad239..fd978f2d878d056f8942f0b19fe821395fdb6d09 100644
+--- a/drivers/gpu/drm/mediatek/mt6989/Kconfig
++++ b/drivers/gpu/drm/mediatek/mt6989/Kconfig
+@@ -27,10 +27,10 @@ config DRM_ROTHKO_N12
+ 	  controller for Redmi K70 Ultra (rothko).
+ 
+ config DRM_ROTHKO_N12_HIGH_REFRESH_TEST
+-	bool "Experimental 165 Hz and 185 Hz modes for Rothko N12"
++	bool "Experimental 165 Hz mode for Rothko N12"
+ 	depends on DRM_ROTHKO_N12
+ 	help
+-	  Advertise experimental high-refresh DRM modes using the existing
++	  Advertise the experimental 165 Hz DRM mode using the existing
+ 	  144 Hz panel commands and higher pixel and DSI clocks. The stock
+ 	  modes and preferred mode are unchanged. Enable only for testing.
+ 
+diff --git a/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h b/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
+index eac9caf2af041c66a96be5cf576e441fb9396eca..ce570e8496f6db05e5f2e2d64ad06a33d1559a2c 100644
+--- a/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
++++ b/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
+@@ -265,11 +265,11 @@ static void n12_36_set_refresh(struct n12_42 *ctx, unsigned int refresh)
+ 	}
+ }
+ 
+-/* Experimental host modes keep the stock 144 Hz DDIC programming. */
++/* The experimental host mode keeps the stock 144 Hz DDIC programming. */
+ static unsigned int n12_ddic_refresh(unsigned int refresh)
+ {
+ 	if (IS_ENABLED(CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST) &&
+-	    (refresh == 165 || refresh == 185 || refresh == 240))
++	    refresh == 165)
+ 		return 144;
+ 	return refresh;
+ }
 diff --git a/drivers/gpu/drm/mediatek/mt6989/n12/panel-n12-42-02-0a-dsc-cmd.c b/drivers/gpu/drm/mediatek/mt6989/n12/panel-n12-42-02-0a-dsc-cmd.c
-index 6fc7b6150f1cd1df027a3520722a7547040ce5ad..3835ef9a04506fc5df6448f25dd4d6caca4758f2 100644
+index 6fc7b6150f1cd1df027a3520722a7547040ce5ad..76a70f70914a47eb2228d15eb1a7be8bc6132682 100644
 --- a/drivers/gpu/drm/mediatek/mt6989/n12/panel-n12-42-02-0a-dsc-cmd.c
 +++ b/drivers/gpu/drm/mediatek/mt6989/n12/panel-n12-42-02-0a-dsc-cmd.c
-@@ -420,6 +420,13 @@ static int n12_42_unprepare(struct drm_panel *panel)
+@@ -279,8 +279,6 @@ static void n12_42_unregister_panel_info(struct n12_42 *ctx)
+ 	.vtotal = 2786, \
+ }
+ static const struct drm_display_mode n12_mode_165 = N12_HIGH_REFRESH_MODE(165);
+-static const struct drm_display_mode n12_mode_185 = N12_HIGH_REFRESH_MODE(185);
+-static const struct drm_display_mode n12_mode_240 = N12_HIGH_REFRESH_MODE(240);
+ #endif
+ 
+ static const struct drm_display_mode * const n12_42_modes[] = {
+@@ -288,7 +286,7 @@ static const struct drm_display_mode * const n12_42_modes[] = {
+ 	&n12_42_performence_mode,
+ 	&n12_42_performence_mode_144,
+ #ifdef CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST
+-	&n12_mode_165, &n12_mode_185, &n12_mode_240,
++	&n12_mode_165,
+ #endif
+ };
+ 
+@@ -311,11 +309,10 @@ static struct mtk_panel_params n12_42_params[] = {
+ 	N12_42_PARAMS(6944, 0, 560),
+ #ifdef CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST
+ 	/* Scale the stock link rate by fps, rounding PLL MHz up. */
+-	N12_42_PARAMS(6061, 0, 642), N12_42_PARAMS(5408, 0, 720),
+-	/* 240Hz test mode: same 144Hz DDIC table via Host rate 1868 Mbps/lane. */
+-	N12_42_PARAMS(4167, 0, 934),
++	N12_42_PARAMS(6061, 0, 642),
+ #endif
+ };
++static_assert(ARRAY_SIZE(n12_42_modes) == ARRAY_SIZE(n12_42_params));
+ 
+ static struct n12_42 *n12_42_from_panel(struct drm_panel *panel)
+ {
+@@ -345,8 +342,6 @@ static int n12_42_param_index(struct drm_display_mode *mode)
+ 	case 144: return 3;
+ #ifdef CONFIG_DRM_ROTHKO_N12_HIGH_REFRESH_TEST
+ 	case 165: return 4;
+-	case 185: return 5;
+-	case 240: return 6;
+ #endif
+ 	default: return -EINVAL;
+ 	}
+@@ -420,6 +415,13 @@ static int n12_42_unprepare(struct drm_panel *panel)
  	if (!ctx->prepared)
  		return 0;
  	n12_42_sleep_in(ctx);
@@ -273,7 +349,7 @@ index 6fc7b6150f1cd1df027a3520722a7547040ce5ad..3835ef9a04506fc5df6448f25dd4d6ca
  	ctx->doze_active = false;
  	ctx->doze_suspended = false;
  	ctx->doze_backlight_blocked = false;
-@@ -669,14 +676,24 @@ static unsigned int n12_42_lcm_id(void)
+@@ -669,14 +671,24 @@ static unsigned int n12_42_lcm_id(void)
  	return 0x42;
  }
  
@@ -300,7 +376,7 @@ index 6fc7b6150f1cd1df027a3520722a7547040ce5ad..3835ef9a04506fc5df6448f25dd4d6ca
  
  	if (!dsi || !dsi->panel || !cb)
  		return -EINVAL;
-@@ -686,15 +703,8 @@ static int n12_42_set_backlight(void *dsi_drv, dcs_write_gce cb,
+@@ -686,15 +698,8 @@ static int n12_42_set_backlight(void *dsi_drv, dcs_write_gce cb,
  	if (ctx->doze_backlight_blocked)
  		return 0;
  	/* Stock peak HDR enters at 15604..16383 and exits at <=15603. */
@@ -317,7 +393,7 @@ index 6fc7b6150f1cd1df027a3520722a7547040ce5ad..3835ef9a04506fc5df6448f25dd4d6ca
  	cb(dsi, handle, command, sizeof(command));
  	return 0;
  }
-@@ -783,6 +793,12 @@ static int n12_doze_enable(struct drm_panel *panel, void *dsi_drv,
+@@ -783,6 +788,12 @@ static int n12_doze_enable(struct drm_panel *panel, void *dsi_drv,
  		cb(dsi_drv, handle, spot_off, sizeof(spot_off));
  		/* Keep the state until a synchronous OFF or full panel reset. */
  	}
@@ -330,6 +406,32 @@ index 6fc7b6150f1cd1df027a3520722a7547040ce5ad..3835ef9a04506fc5df6448f25dd4d6ca
  	ctx->doze_active = true;
  	ctx->doze_backlight_blocked = true;
  	if (ctx->doze_brightness != N12_DOZE_NORMAL)
+diff --git a/drivers/gpu/drm/mediatek/mt6989/n12/vis_display_ops.c b/drivers/gpu/drm/mediatek/mt6989/n12/vis_display_ops.c
+index d835cf27b71bf71537bbc93b13efdafe71a217fc..9b8ef8a994972afad2c407a494647061a8f69bb4 100644
+--- a/drivers/gpu/drm/mediatek/mt6989/n12/vis_display_ops.c
++++ b/drivers/gpu/drm/mediatek/mt6989/n12/vis_display_ops.c
+@@ -1103,10 +1103,8 @@ u32 vis_dsi_get_panel_fps_enum(struct vis_ctx *ctx)
+ 	case 120: return 4;
+ 	case 144: return 5;
+ 	case 165: return 6;
+-	case 180:
+-	case 185: return 7;
++	case 180: return 7;
+ 	case 192: return 8;
+-	case 240: return 9;
+ 	case 480: return 10;
+ 	case 960: return 11;
+ 	default:  return 2;
+@@ -1124,8 +1122,7 @@ bool vis_dsi_is_panel_fps_match(struct vis_ctx *ctx, u32 fps_enum)
+ 	    (fps_enum == 4 && fps == 120) ||
+ 	    (fps_enum == 5 && fps == 144) ||
+ 	    (fps_enum == 6 && fps == 165) ||
+-	    (fps_enum == 7 && (fps == 180 || fps == 185)) ||
+-	    (fps_enum == 9 && fps == 240))
++	    (fps_enum == 7 && fps == 180))
+ 		return true;
+ 	return false;
+ }
 diff --git a/drivers/input/touchscreen/rothko/ft3683/ft3683.c b/drivers/input/touchscreen/rothko/ft3683/ft3683.c
 index fc3054cca21c75d0f2ca832cccec699b0abf6786..633a87c522caa9e87fbfdf5e9ed258280a0c9119 100644
 --- a/drivers/input/touchscreen/rothko/ft3683/ft3683.c

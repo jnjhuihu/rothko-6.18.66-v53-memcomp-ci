@@ -1012,15 +1012,29 @@ static unsigned int mi_rmap_threshold __read_mostly = 32;
 static atomic64_t mi_rmap_activated = ATOMIC64_INIT(0);
 static atomic64_t mi_rmap_kept = ATOMIC64_INIT(0);
 
+static atomic64_t mi_rmap_lists = ATOMIC64_INIT(0);
+static atomic64_t mi_rmap_deep = ATOMIC64_INIT(0);
+static atomic64_t mi_rmap_budget = ATOMIC64_INIT(0);
+
 static unsigned int mi_rmap_begin(struct scan_control *sc)
 {
-	if (!current_is_kswapd() || !lru_gen_enabled() ||
-	    sc->priority < DEF_PRIORITY - 2 || sc->order ||
+	unsigned int threshold = READ_ONCE(mi_rmap_threshold);
+
+	if (!threshold || !current_is_kswapd() || !lru_gen_enabled() ||
+	    sc->order || sc->file_is_tiny || sc->memcg_low_reclaim ||
 	    !sc->may_unmap || !sc->may_swap || !sc->may_writepage ||
 	    sc->proactive || sc->hibernation_mode || cgroup_reclaim(sc))
 		return 0;
 
-	return READ_ONCE(mi_rmap_threshold);
+	/* Match the floor of set_initial_priority(). A smaller value
+	 * denotes deeper reclaim, where even shared pages must compete.
+	 */
+	if (sc->priority < DEF_PRIORITY / 2) {
+		atomic64_inc(&mi_rmap_deep);
+		return 0;
+	}
+	atomic64_inc(&mi_rmap_lists);
+	return threshold;
 }
 
 static enum folio_references mi_rmap_check(struct folio *folio,
@@ -1040,8 +1054,8 @@ static enum folio_references mi_rmap_check(struct folio *folio,
 	maps = folio_mapcount(folio);
 	if (maps <= 0)
 		return FOLIOREF_RECLAIM;
-	if (*credit < 16)
-		++*credit;
+	if (*credit < 16 && ++*credit == 16)
+		atomic64_inc(&mi_rmap_budget);
 	if (*credit < 16 || (unsigned int)maps < threshold / 2)
 		return FOLIOREF_RECLAIM;
 
@@ -5842,6 +5856,8 @@ static bool rothko_slab_busy;
 static unsigned int rothko_slab_mode __read_mostly = 1;
 static u64 rothko_slab_hot_until;
 static atomic64_t rothko_slab_eligible = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_armed = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_cold = ATOMIC64_INIT(0);
 static atomic64_t rothko_slab_queued = ATOMIC64_INIT(0);
 static atomic64_t rothko_slab_fallback = ATOMIC64_INIT(0);
 static atomic64_t rothko_slab_skipped = ATOMIC64_INIT(0);
@@ -5920,9 +5936,12 @@ static bool rothko_slab_submit(struct scan_control *sc, int nid,
 		atomic64_inc(&rothko_slab_fallback);
 		return false;
 	}
-	if (!rothko_slab_mode || (rothko_slab_mode == 1 &&
-				  now >= rothko_slab_hot_until))
+	if (!rothko_slab_mode)
 		goto out;
+	if (rothko_slab_mode == 1 && now >= rothko_slab_hot_until) {
+		atomic64_inc(&rothko_slab_cold);
+		goto out;
+	}
 	if (rothko_slab_busy || !mem_cgroup_tryget_online(memcg))
 		goto fallback;
 
@@ -5968,15 +5987,22 @@ static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
 	shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
 	end = ktime_get_ns();
 	rothko_slab_record(&rothko_group_sample, end - start);
-	if (!tail)
+	if (tail)
+		rothko_slab_record(&rothko_tail_sample, end - start);
+	/*
+	 * A direct reclaim walk often pays the slab cost before reaching
+	 * the page target. Learn from that stall, but never transfer the
+	 * pre-target scan itself. A single expiring hint cannot stack.
+	 */
+	if (end - start < ROTHKO_SLAB_SLOW_NS || !memcg ||
+	    mem_cgroup_is_root(memcg) || sc->order || !sc->nr_to_reclaim ||
+	    !spin_trylock(&rothko_slab_lock))
 		return;
-	rothko_slab_record(&rothko_tail_sample, end - start);
-	/* One slow eligible sample permits at most one subsequent job. */
-	if (end - start >= ROTHKO_SLAB_SLOW_NS && spin_trylock(&rothko_slab_lock)) {
-		if (rothko_slab_mode == 1)
-			rothko_slab_hot_until = end + ROTHKO_SLAB_HOT_NS;
-		spin_unlock(&rothko_slab_lock);
+	if (rothko_slab_mode == 1 && end > rothko_slab_hot_until) {
+		rothko_slab_hot_until = end + ROTHKO_SLAB_HOT_NS;
+		atomic64_inc(&rothko_slab_armed);
 	}
+	spin_unlock(&rothko_slab_lock);
 }
 
 static ssize_t slab_async_mode_show(struct kobject *kobj,
@@ -6012,7 +6038,8 @@ static ssize_t slab_async_stats_show(struct kobject *kobj,
 		"group_calls=%lld group_ns=%lld group_slow=%lld "
 		"tail_calls=%lld tail_ns=%lld tail_slow=%lld eligible=%lld "
 		"queued=%lld fallback=%lld skipped=%lld wait_ns=%lld "
-		"done=%lld work_ns=%lld work_slow=%lld pages=%lld\n",
+		"done=%lld work_ns=%lld work_slow=%lld pages=%lld "
+		"armed=%lld cold=%lld\n",
 		READ_ONCE(rothko_slab_mode),
 		(unsigned int)!!smp_load_acquire(&rothko_slab_wq),
 		(unsigned int)READ_ONCE(rothko_slab_busy),
@@ -6020,7 +6047,8 @@ static ssize_t slab_async_stats_show(struct kobject *kobj,
 		SLAB_SAMPLE(rothko_tail_sample), SLAB_COUNT(rothko_slab_eligible),
 		SLAB_COUNT(rothko_slab_queued), SLAB_COUNT(rothko_slab_fallback),
 		SLAB_COUNT(rothko_slab_skipped), SLAB_COUNT(rothko_slab_wait_ns),
-		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages));
+		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages),
+		SLAB_COUNT(rothko_slab_armed), SLAB_COUNT(rothko_slab_cold));
 #undef SLAB_SAMPLE
 #undef SLAB_COUNT
 }
@@ -6479,9 +6507,12 @@ static ssize_t mi_mapcount_thres_store(struct kobject *kobj,
 static ssize_t mi_rmap_stats_show(struct kobject *kobj,
 				  struct kobj_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "activate=%lld keep=%lld\n",
+	return sysfs_emit(buf, "activate=%lld keep=%lld lists=%lld deep=%lld budget_ready=%lld\n",
 			  (long long)atomic64_read(&mi_rmap_activated),
-			  (long long)atomic64_read(&mi_rmap_kept));
+			  (long long)atomic64_read(&mi_rmap_kept),
+			  (long long)atomic64_read(&mi_rmap_lists),
+			  (long long)atomic64_read(&mi_rmap_deep),
+			  (long long)atomic64_read(&mi_rmap_budget));
 }
 
 static struct kobj_attribute mi_mapcount_thres_attr = __ATTR_RW(mi_mapcount_thres);

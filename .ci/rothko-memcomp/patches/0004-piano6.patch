@@ -43,10 +43,10 @@ index 6d551e8642d6d3b8c212bb9bead9439d7fffe54a..5fead0051f01da2d0e54b4aec8f1fe77
  obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
  					   rothko_simtray.o \
 diff --git a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-index 8624d85a672ab2e38b365258c95ceca05718a9b2..fc9a4d6967b2f53d93f31cc0050d47d6c96ed2fb 100644
+index 8624d85a672ab2e38b365258c95ceca05718a9b2..35b1f2c74f674a770e1c853a88610ffa3e4ea01e 100644
 --- a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
 +++ b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-@@ -1,160 +1,1767 @@
+@@ -1,160 +1,1797 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * Xiaomi Launch Boost (/dev/iorap_dev) compatibility driver for Linux 6.18.
@@ -86,6 +86,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..fc9a4d6967b2f53d93f31cc0050d47d6
 -#include <linux/errno.h>
 +#include <linux/cred.h>
 +#include <linux/dcache.h>
++#include <linux/delay.h>
 +#include <linux/file.h>
  #include <linux/fs.h>
 -#include <linux/ioctl.h>
@@ -368,6 +369,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..fc9a4d6967b2f53d93f31cc0050d47d6
 +static u64 pte_failed, pte_missed;
 +static u64 auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch;
 +static u64 uid_mismatch_leader, uid_mismatch_thread;
++static u64 uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed;
 +static u64 iorap2_published;
 +static u64 iorap2_served;
 +static struct proc_dir_entry *iorap2_proc;
@@ -1407,30 +1409,56 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..fc9a4d6967b2f53d93f31cc0050d47d6
 +static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread)
 +{
 +	struct task_struct *task;
-+	struct pid *group = NULL;
++	struct pid *group = NULL, *pinned = NULL;
++	unsigned int retries = 0;
++	u64 until = 0;
 +
 +	if (!nr || nr > INT_MAX)
 +		return NULL;
++again:
 +	rcu_read_lock();
-+	task = pid_task(find_vpid(nr), PIDTYPE_PID);
-+	if (!task || !pid_alive(task)) {
++	task = pid_task(pinned ? pinned : find_vpid(nr), PIDTYPE_PID);
++	if (!task || !pid_alive(task) ||
++	    (pinned && (task_pid(task) != pinned || task != task->group_leader))) {
 +		if (thread)
 +			start_not_found++;
-+	} else if (!uid_eq(task_uid(task), uid) ||
-+		   !uid_eq(task_uid(task->group_leader), uid)) {
-+		if (thread) {
-+			start_uid_mismatch++;
-+			if (task == task->group_leader)
-+				uid_mismatch_leader++;
-+			else
-+				uid_mismatch_thread++;
-+		}
-+	} else {
++		if (pinned)
++			uid_retry_gone++;
++	} else if (uid_eq(task_uid(task), uid) &&
++		   uid_eq(task_uid(task->group_leader), uid)) {
 +		group = get_pid(task_tgid(task));
 +		if (thread)
 +			*thread = get_pid(task_pid(task));
++		if (pinned)
++			uid_recovered++;
++	} else if (thread && task == task->group_leader &&
++		   uid_eq(task_uid(task), GLOBAL_ROOT_UID) &&
++		   retries < 4 && (!pinned || ktime_get_ns() < until)) {
++		/*
++		 * START can race zygote specialization. Pin the original
++		 * PID object, leave RCU before sleeping and recheck both
++		 * UIDs. Never retry a different app UID or a stop request.
++		 */
++		if (!pinned) {
++			pinned = get_pid(task_pid(task));
++			until = ktime_get_ns() + 2 * NSEC_PER_MSEC;
++			uid_retry++;
++		}
++		rcu_read_unlock();
++		retries++;
++		usleep_range(250, 500);
++		goto again;
++	} else if (thread) {
++		start_uid_mismatch++;
++		if (pinned)
++			uid_retry_failed++;
++		if (task == task->group_leader)
++			uid_mismatch_leader++;
++		else
++			uid_mismatch_thread++;
 +	}
 +	rcu_read_unlock();
++	put_pid(pinned);
 +	return group;
 +}
 +
@@ -1841,6 +1869,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..fc9a4d6967b2f53d93f31cc0050d47d6
 +		   auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch);
 +	seq_printf(m, "uid_mismatch_leader=%llu uid_mismatch_thread=%llu\n",
 +		   uid_mismatch_leader, uid_mismatch_thread);
++	seq_printf(m, "uid_retry=%llu uid_recovered=%llu uid_retry_gone=%llu uid_retry_failed=%llu\n",
++		   uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed);
 +	seq_printf(m, "v3_sizes=%llu legacy_sizes=%llu preread_ok=%llu preread_failed=%llu pte_failed=%llu pte_missed=%llu\n",
 +		   size_v3, size_legacy, preread_ok, preread_failed, pte_failed, pte_missed);
 +	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
@@ -2661,7 +2691,7 @@ index b3ed60aa35c1a04122ab564f1f390ba1a1b33bcb..1b1f2a4acf22e7607c465ce78789c568
  }
  
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0beb8b5bfc 100644
+index 0c786688f299bbe234a46f743d439b89c5f6e97b..f0c4fd64e596d4cb9554c034a22d6ead3dbac140 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
 @@ -22,6 +22,10 @@
@@ -2686,7 +2716,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  	/* Allocation order */
  	s8 order;
-@@ -993,8 +1001,68 @@ static bool lru_gen_set_refs(struct folio *folio, const vm_flags_t vm_flags)
+@@ -993,8 +1001,82 @@ static bool lru_gen_set_refs(struct folio *folio, const vm_flags_t vm_flags)
  }
  #endif /* CONFIG_LRU_GEN */
  
@@ -2701,15 +2731,29 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +static atomic64_t mi_rmap_activated = ATOMIC64_INIT(0);
 +static atomic64_t mi_rmap_kept = ATOMIC64_INIT(0);
 +
++static atomic64_t mi_rmap_lists = ATOMIC64_INIT(0);
++static atomic64_t mi_rmap_deep = ATOMIC64_INIT(0);
++static atomic64_t mi_rmap_budget = ATOMIC64_INIT(0);
++
 +static unsigned int mi_rmap_begin(struct scan_control *sc)
 +{
-+	if (!current_is_kswapd() || !lru_gen_enabled() ||
-+	    sc->priority < DEF_PRIORITY - 2 || sc->order ||
++	unsigned int threshold = READ_ONCE(mi_rmap_threshold);
++
++	if (!threshold || !current_is_kswapd() || !lru_gen_enabled() ||
++	    sc->order || sc->file_is_tiny || sc->memcg_low_reclaim ||
 +	    !sc->may_unmap || !sc->may_swap || !sc->may_writepage ||
 +	    sc->proactive || sc->hibernation_mode || cgroup_reclaim(sc))
 +		return 0;
 +
-+	return READ_ONCE(mi_rmap_threshold);
++	/* Match the floor of set_initial_priority(). A smaller value
++	 * denotes deeper reclaim, where even shared pages must compete.
++	 */
++	if (sc->priority < DEF_PRIORITY / 2) {
++		atomic64_inc(&mi_rmap_deep);
++		return 0;
++	}
++	atomic64_inc(&mi_rmap_lists);
++	return threshold;
 +}
 +
 +static enum folio_references mi_rmap_check(struct folio *folio,
@@ -2729,8 +2773,8 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +	maps = folio_mapcount(folio);
 +	if (maps <= 0)
 +		return FOLIOREF_RECLAIM;
-+	if (*credit < 16)
-+		++*credit;
++	if (*credit < 16 && ++*credit == 16)
++		atomic64_inc(&mi_rmap_budget);
 +	if (*credit < 16 || (unsigned int)maps < threshold / 2)
 +		return FOLIOREF_RECLAIM;
 +
@@ -2756,7 +2800,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  {
  	int referenced_ptes, referenced_folio;
  	vm_flags_t vm_flags;
-@@ -1007,6 +1075,12 @@ static enum folio_references folio_check_references(struct folio *folio,
+@@ -1007,6 +1089,12 @@ static enum folio_references folio_check_references(struct folio *folio,
  	if (ret)
  		return ret;
  
@@ -2769,7 +2813,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
  					   &vm_flags);
  
-@@ -1438,6 +1512,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+@@ -1438,6 +1526,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
  	LIST_HEAD(ret_folios);
  	LIST_HEAD(demote_folios);
  	unsigned int nr_reclaimed = 0, nr_demoted = 0;
@@ -2777,7 +2821,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  	unsigned int pgactivate = 0;
  	bool do_demote_pass;
  	struct swap_iocb *plug = NULL;
-@@ -1458,6 +1533,10 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+@@ -1458,6 +1547,10 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
  	memset(stat, 0, sizeof(*stat));
  	cond_resched();
  	do_demote_pass = can_demote(pgdat->node_id, sc, memcg);
@@ -2788,7 +2832,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  retry:
  	while (!list_empty(folio_list)) {
-@@ -1638,7 +1717,8 @@ retry:
+@@ -1638,7 +1731,8 @@ retry:
  		}
  
  		if (!ignore_references)
@@ -2798,7 +2842,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  		switch (references) {
  		case FOLIOREF_ACTIVATE:
-@@ -3258,6 +3338,13 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
+@@ -3258,6 +3352,13 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
  		goto out;
  	}
  
@@ -2812,7 +2856,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  	/* If we have no swap space, do not bother scanning anon folios. */
  #ifdef CONFIG_MEMCOMP
  	if ((!sc->may_swap && !memcomp_available()) ||
-@@ -3465,6 +3552,11 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
+@@ -3465,6 +3566,11 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
  
  	if (swappiness == SWAPPINESS_ANON_ONLY)
  		return swappiness;
@@ -2824,7 +2868,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  #ifdef CONFIG_MEMCOMP
  	if (!sc->may_swap && !memcomp_available())
-@@ -5716,6 +5808,246 @@ check_abort:
+@@ -5716,6 +5822,260 @@ check_abort:
  	return nr_to_scan < 0;
  }
  
@@ -2862,6 +2906,8 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +static unsigned int rothko_slab_mode __read_mostly = 1;
 +static u64 rothko_slab_hot_until;
 +static atomic64_t rothko_slab_eligible = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_armed = ATOMIC64_INIT(0);
++static atomic64_t rothko_slab_cold = ATOMIC64_INIT(0);
 +static atomic64_t rothko_slab_queued = ATOMIC64_INIT(0);
 +static atomic64_t rothko_slab_fallback = ATOMIC64_INIT(0);
 +static atomic64_t rothko_slab_skipped = ATOMIC64_INIT(0);
@@ -2940,9 +2986,12 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +		atomic64_inc(&rothko_slab_fallback);
 +		return false;
 +	}
-+	if (!rothko_slab_mode || (rothko_slab_mode == 1 &&
-+				  now >= rothko_slab_hot_until))
++	if (!rothko_slab_mode)
 +		goto out;
++	if (rothko_slab_mode == 1 && now >= rothko_slab_hot_until) {
++		atomic64_inc(&rothko_slab_cold);
++		goto out;
++	}
 +	if (rothko_slab_busy || !mem_cgroup_tryget_online(memcg))
 +		goto fallback;
 +
@@ -2988,15 +3037,22 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +	shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
 +	end = ktime_get_ns();
 +	rothko_slab_record(&rothko_group_sample, end - start);
-+	if (!tail)
++	if (tail)
++		rothko_slab_record(&rothko_tail_sample, end - start);
++	/*
++	 * A direct reclaim walk often pays the slab cost before reaching
++	 * the page target. Learn from that stall, but never transfer the
++	 * pre-target scan itself. A single expiring hint cannot stack.
++	 */
++	if (end - start < ROTHKO_SLAB_SLOW_NS || !memcg ||
++	    mem_cgroup_is_root(memcg) || sc->order || !sc->nr_to_reclaim ||
++	    !spin_trylock(&rothko_slab_lock))
 +		return;
-+	rothko_slab_record(&rothko_tail_sample, end - start);
-+	/* One slow eligible sample permits at most one subsequent job. */
-+	if (end - start >= ROTHKO_SLAB_SLOW_NS && spin_trylock(&rothko_slab_lock)) {
-+		if (rothko_slab_mode == 1)
-+			rothko_slab_hot_until = end + ROTHKO_SLAB_HOT_NS;
-+		spin_unlock(&rothko_slab_lock);
++	if (rothko_slab_mode == 1 && end > rothko_slab_hot_until) {
++		rothko_slab_hot_until = end + ROTHKO_SLAB_HOT_NS;
++		atomic64_inc(&rothko_slab_armed);
 +	}
++	spin_unlock(&rothko_slab_lock);
 +}
 +
 +static ssize_t slab_async_mode_show(struct kobject *kobj,
@@ -3032,7 +3088,8 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +		"group_calls=%lld group_ns=%lld group_slow=%lld "
 +		"tail_calls=%lld tail_ns=%lld tail_slow=%lld eligible=%lld "
 +		"queued=%lld fallback=%lld skipped=%lld wait_ns=%lld "
-+		"done=%lld work_ns=%lld work_slow=%lld pages=%lld\n",
++		"done=%lld work_ns=%lld work_slow=%lld pages=%lld "
++		"armed=%lld cold=%lld\n",
 +		READ_ONCE(rothko_slab_mode),
 +		(unsigned int)!!smp_load_acquire(&rothko_slab_wq),
 +		(unsigned int)READ_ONCE(rothko_slab_busy),
@@ -3040,7 +3097,8 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +		SLAB_SAMPLE(rothko_tail_sample), SLAB_COUNT(rothko_slab_eligible),
 +		SLAB_COUNT(rothko_slab_queued), SLAB_COUNT(rothko_slab_fallback),
 +		SLAB_COUNT(rothko_slab_skipped), SLAB_COUNT(rothko_slab_wait_ns),
-+		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages));
++		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages),
++		SLAB_COUNT(rothko_slab_armed), SLAB_COUNT(rothko_slab_cold));
 +#undef SLAB_SAMPLE
 +#undef SLAB_COUNT
 +}
@@ -3071,7 +3129,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
  {
  	bool success;
-@@ -5744,7 +6076,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
+@@ -5744,7 +6104,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
  
  	success = try_to_shrink_lruvec(lruvec, sc);
  
@@ -3080,7 +3138,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  	if (!sc->proactive)
  		vmpressure(sc->gfp_mask, memcg, false, sc->nr_scanned - scanned,
-@@ -6125,7 +6457,46 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
+@@ -6125,7 +6485,49 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
  
  static struct kobj_attribute lru_gen_enabled_attr = __ATTR_RW(enabled);
  
@@ -3106,9 +3164,12 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
 +static ssize_t mi_rmap_stats_show(struct kobject *kobj,
 +				  struct kobj_attribute *attr, char *buf)
 +{
-+	return sysfs_emit(buf, "activate=%lld keep=%lld\n",
++	return sysfs_emit(buf, "activate=%lld keep=%lld lists=%lld deep=%lld budget_ready=%lld\n",
 +			  (long long)atomic64_read(&mi_rmap_activated),
-+			  (long long)atomic64_read(&mi_rmap_kept));
++			  (long long)atomic64_read(&mi_rmap_kept),
++			  (long long)atomic64_read(&mi_rmap_lists),
++			  (long long)atomic64_read(&mi_rmap_deep),
++			  (long long)atomic64_read(&mi_rmap_budget));
 +}
 +
 +static struct kobj_attribute mi_mapcount_thres_attr = __ATTR_RW(mi_mapcount_thres);
@@ -3127,7 +3188,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  	&lru_gen_min_ttl_attr.attr,
  	&lru_gen_enabled_attr.attr,
  	NULL
-@@ -6586,6 +6957,10 @@ static int __init init_lru_gen(void)
+@@ -6586,6 +6988,10 @@ static int __init init_lru_gen(void)
  
  	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group))
  		pr_err("lru_gen: failed to create sysfs group\n");
@@ -3138,7 +3199,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  	debugfs_create_file_aux_num("lru_gen", 0644, NULL, NULL, false,
  				    &lru_gen_rw_fops);
-@@ -7262,6 +7637,9 @@ retry:
+@@ -7262,6 +7668,9 @@ retry:
  					sc->priority);
  		sc->nr_scanned = 0;
  		shrink_zones(zonelist, sc);
@@ -3148,7 +3209,7 @@ index 0c786688f299bbe234a46f743d439b89c5f6e97b..414225398ea7b8a2b67bd8444138df0b
  
  		if (sc->nr_reclaimed >= sc->nr_to_reclaim)
  			break;
-@@ -7511,6 +7889,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+@@ -7511,6 +7920,9 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
  	if (throttle_direct_reclaim(sc.gfp_mask, zonelist, nodemask))
  		return 1;
  

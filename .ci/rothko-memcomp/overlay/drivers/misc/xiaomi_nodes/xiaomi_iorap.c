@@ -21,6 +21,7 @@
 #include <linux/build_bug.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
+#include <linux/delay.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/jiffies.h>
@@ -289,6 +290,7 @@ static u64 size_v3, size_legacy, preread_ok, preread_failed;
 static u64 pte_failed, pte_missed;
 static u64 auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch;
 static u64 uid_mismatch_leader, uid_mismatch_thread;
+static u64 uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed;
 static u64 iorap2_published;
 static u64 iorap2_served;
 static struct proc_dir_entry *iorap2_proc;
@@ -1274,30 +1276,56 @@ static int iorap2_compile(struct iorap2_capture *capture)
 static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread)
 {
 	struct task_struct *task;
-	struct pid *group = NULL;
+	struct pid *group = NULL, *pinned = NULL;
+	unsigned int retries = 0;
+	u64 until = 0;
 
 	if (!nr || nr > INT_MAX)
 		return NULL;
+again:
 	rcu_read_lock();
-	task = pid_task(find_vpid(nr), PIDTYPE_PID);
-	if (!task || !pid_alive(task)) {
+	task = pid_task(pinned ? pinned : find_vpid(nr), PIDTYPE_PID);
+	if (!task || !pid_alive(task) ||
+	    (pinned && (task_pid(task) != pinned || task != task->group_leader))) {
 		if (thread)
 			start_not_found++;
-	} else if (!uid_eq(task_uid(task), uid) ||
-		   !uid_eq(task_uid(task->group_leader), uid)) {
-		if (thread) {
-			start_uid_mismatch++;
-			if (task == task->group_leader)
-				uid_mismatch_leader++;
-			else
-				uid_mismatch_thread++;
-		}
-	} else {
+		if (pinned)
+			uid_retry_gone++;
+	} else if (uid_eq(task_uid(task), uid) &&
+		   uid_eq(task_uid(task->group_leader), uid)) {
 		group = get_pid(task_tgid(task));
 		if (thread)
 			*thread = get_pid(task_pid(task));
+		if (pinned)
+			uid_recovered++;
+	} else if (thread && task == task->group_leader &&
+		   uid_eq(task_uid(task), GLOBAL_ROOT_UID) &&
+		   retries < 4 && (!pinned || ktime_get_ns() < until)) {
+		/*
+		 * START can race zygote specialization. Pin the original
+		 * PID object, leave RCU before sleeping and recheck both
+		 * UIDs. Never retry a different app UID or a stop request.
+		 */
+		if (!pinned) {
+			pinned = get_pid(task_pid(task));
+			until = ktime_get_ns() + 2 * NSEC_PER_MSEC;
+			uid_retry++;
+		}
+		rcu_read_unlock();
+		retries++;
+		usleep_range(250, 500);
+		goto again;
+	} else if (thread) {
+		start_uid_mismatch++;
+		if (pinned)
+			uid_retry_failed++;
+		if (task == task->group_leader)
+			uid_mismatch_leader++;
+		else
+			uid_mismatch_thread++;
 	}
 	rcu_read_unlock();
+	put_pid(pinned);
 	return group;
 }
 
@@ -1696,6 +1724,8 @@ static int stats_show(struct seq_file *m, void *unused)
 		   auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch);
 	seq_printf(m, "uid_mismatch_leader=%llu uid_mismatch_thread=%llu\n",
 		   uid_mismatch_leader, uid_mismatch_thread);
+	seq_printf(m, "uid_retry=%llu uid_recovered=%llu uid_retry_gone=%llu uid_retry_failed=%llu\n",
+		   uid_retry, uid_recovered, uid_retry_gone, uid_retry_failed);
 	seq_printf(m, "v3_sizes=%llu legacy_sizes=%llu preread_ok=%llu preread_failed=%llu pte_failed=%llu pte_missed=%llu\n",
 		   size_v3, size_legacy, preread_ok, preread_failed, pte_failed, pte_missed);
 	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
