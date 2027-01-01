@@ -31,8 +31,14 @@ drivers/misc/xiaomi_nodes/iorap2/pte_hot_preread.h
 drivers/misc/xiaomi_nodes/kshrink_slabd/Kconfig
 drivers/misc/xiaomi_nodes/kshrink_slabd/Makefile
 drivers/misc/xiaomi_nodes/kshrink_slabd/kshrink_slabd.c
+drivers/misc/xiaomi_nodes/mi6.c
+drivers/misc/xiaomi_nodes/mi_mempool.c
+drivers/misc/xiaomi_nodes/mi_powersave.c
+drivers/misc/xiaomi_nodes/mi_proc_exit.c
+drivers/misc/xiaomi_nodes/unfairmem.c
 include/linux/lz4kd.h
 include/linux/memcomp.h
+include/linux/rothko_mi6.h
 mm/dynamic_readahead.c
 mm/memcomp.c
 mm/memcomp/access.h
@@ -134,5 +140,6 @@ mm/memcomp/zero.h
 mm/memcomp/zero_convert.h
 mm/memcomp/zero_load.h
 mm/memcomp_rmap.h
+mm/mi_async_reclaim.h
 mm/mi_reclaim.c
 tools/testing/selftests/mm/memcomp.c

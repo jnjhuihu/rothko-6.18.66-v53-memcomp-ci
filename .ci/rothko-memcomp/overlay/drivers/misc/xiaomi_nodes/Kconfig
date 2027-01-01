@@ -30,11 +30,35 @@ config ROTHKO_XIAOMI_PROC_NODES
 	depends on PROC_FS
 	default y
 	help
-	  Provides /proc/mi_mem_engine/scene_tid and
-	  /proc/touch_boost/force_stop_boost as write-sink nodes for HyperOS
-	  system_server and libPowerHal.  There is no in-kernel consumer for
-	  these nodes on rothko 6.18; accepting and discarding the writes stops
-	  repeated ENOENT stack traces without changing scheduler or boost
-	  behaviour.
+	  Provide compatibility sinks for HyperOS when the corresponding
+	  functional driver is not selected.
+
+config ROTHKO_MI6
+	bool "KG6 Xiaomi performance controls and aggregate counters"
+	depends on PROC_FS && ARM64_4K_PAGES && ROTHKO_XIAOMI_NODES=y
+
+config ROTHKO_MI_MEM_ENGINE
+	bool "MiCode scene memory hints"
+	depends on ROTHKO_MI6
+
+config ROTHKO_MI_PROC_EXIT
+	bool "MiCode exit mm nice restoration"
+	depends on ROTHKO_MI6 && ANDROID_VENDOR_HOOKS
+
+config ROTHKO_MI_MEMPOOL
+	bool "MiCode reclaimable foreground page reserve"
+	depends on ROTHKO_MI6 && ANDROID_VENDOR_HOOKS && !NUMA
+
+config ROTHKO_MI_BINDER_PRIO
+	bool "MiCode Binder animation priority via Metis"
+	depends on ROTHKO_MI6 && ROTHKO_METIS=y
+
+config ROTHKO_MI_ASYNC_RECLAIM
+	bool "MiCode bounded asynchronous rmap retry"
+	depends on ROTHKO_MI6 && MMU
+
+config ROTHKO_MI_POWERSAVE
+	bool "MiCode CPU policy ceilings"
+	depends on ROTHKO_MI6 && CPU_FREQ && SYSFS
 
 endif # ROTHKO_XIAOMI_NODES

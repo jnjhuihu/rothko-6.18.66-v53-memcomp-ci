@@ -1,0 +1,1293 @@
+diff --git a/arch/arm64/configs/rothko_gki.fragment b/arch/arm64/configs/rothko_gki.fragment
+index 274fde5b54168390b5fc93d434986785c7afbe36..d446031a884cdf933980f5e5b990ed2b504603c4 100644
+--- a/arch/arm64/configs/rothko_gki.fragment
++++ b/arch/arm64/configs/rothko_gki.fragment
+@@ -354,3 +354,12 @@ CONFIG_PTP_1588_CLOCK=y
+ 
+ # Match stock 6.1.162 EROFS LZMA compressed image support.
+ CONFIG_EROFS_FS_ZIP_LZMA=y
++
++# KG6 independent MiCode extensions
++CONFIG_ROTHKO_MI6=y
++CONFIG_ROTHKO_MI_MEM_ENGINE=y
++CONFIG_ROTHKO_MI_PROC_EXIT=y
++CONFIG_ROTHKO_MI_MEMPOOL=y
++CONFIG_ROTHKO_MI_BINDER_PRIO=y
++CONFIG_ROTHKO_MI_ASYNC_RECLAIM=y
++CONFIG_ROTHKO_MI_POWERSAVE=y
+diff --git a/drivers/misc/xiaomi_nodes/Kconfig b/drivers/misc/xiaomi_nodes/Kconfig
+index 9bf76a7375b34bbdd8e01c79c29957fc110615ac..98a8239b855db97c962cae078fa9c95118aaeab2 100644
+--- a/drivers/misc/xiaomi_nodes/Kconfig
++++ b/drivers/misc/xiaomi_nodes/Kconfig
+@@ -30,11 +30,35 @@ config ROTHKO_XIAOMI_PROC_NODES
+ 	depends on PROC_FS
+ 	default y
+ 	help
+-	  Provides /proc/mi_mem_engine/scene_tid and
+-	  /proc/touch_boost/force_stop_boost as write-sink nodes for HyperOS
+-	  system_server and libPowerHal.  There is no in-kernel consumer for
+-	  these nodes on rothko 6.18; accepting and discarding the writes stops
+-	  repeated ENOENT stack traces without changing scheduler or boost
+-	  behaviour.
++	  Provide compatibility sinks for HyperOS when the corresponding
++	  functional driver is not selected.
++
++config ROTHKO_MI6
++	bool "KG6 Xiaomi performance controls and aggregate counters"
++	depends on PROC_FS && ARM64_4K_PAGES && ROTHKO_XIAOMI_NODES=y
++
++config ROTHKO_MI_MEM_ENGINE
++	bool "MiCode scene memory hints"
++	depends on ROTHKO_MI6
++
++config ROTHKO_MI_PROC_EXIT
++	bool "MiCode exit mm nice restoration"
++	depends on ROTHKO_MI6 && ANDROID_VENDOR_HOOKS
++
++config ROTHKO_MI_MEMPOOL
++	bool "MiCode reclaimable foreground page reserve"
++	depends on ROTHKO_MI6 && ANDROID_VENDOR_HOOKS && !NUMA
++
++config ROTHKO_MI_BINDER_PRIO
++	bool "MiCode Binder animation priority via Metis"
++	depends on ROTHKO_MI6 && ROTHKO_METIS=y
++
++config ROTHKO_MI_ASYNC_RECLAIM
++	bool "MiCode bounded asynchronous rmap retry"
++	depends on ROTHKO_MI6 && MMU
++
++config ROTHKO_MI_POWERSAVE
++	bool "MiCode CPU policy ceilings"
++	depends on ROTHKO_MI6 && CPU_FREQ && SYSFS
+ 
+ endif # ROTHKO_XIAOMI_NODES
+diff --git a/drivers/misc/xiaomi_nodes/Makefile b/drivers/misc/xiaomi_nodes/Makefile
+index fb056438b189e8a01a9d7414cf84f9a6ab67cac8..9a84ff26ebbed83aaa84c9a386fdc5b7bda653a8 100644
+--- a/drivers/misc/xiaomi_nodes/Makefile
++++ b/drivers/misc/xiaomi_nodes/Makefile
+@@ -7,7 +7,16 @@ metis-y				:= xiaomi_metis.o
+ obj-$(CONFIG_MI_IORAP)		+= iorap2/
+ obj-$(CONFIG_KSHRINK_SLABD)	+= kshrink_slabd/
+ 
+-obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
++ifneq ($(CONFIG_ROTHKO_MI_MEM_ENGINE)$(CONFIG_ROTHKO_TOUCH_BOOST),yy)
++obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES) += xiaomi_proc_nodes.o
++endif
++obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES) += \
+ 					   rothko_simtray.o \
+ 					   rothko_mi_t1_gpio.o \
+ 					   rothko_wifi_gpio.o
++
++obj-$(CONFIG_ROTHKO_MI6) += mi6.o
++obj-$(CONFIG_ROTHKO_MI_MEM_ENGINE) += unfairmem.o
++obj-$(CONFIG_ROTHKO_MI_PROC_EXIT) += mi_proc_exit.o
++obj-$(CONFIG_ROTHKO_MI_MEMPOOL) += mi_mempool.o
++obj-$(CONFIG_ROTHKO_MI_POWERSAVE) += mi_powersave.o
+diff --git a/drivers/misc/xiaomi_nodes/mi6.c b/drivers/misc/xiaomi_nodes/mi6.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..55e17bcbbe6bfdafe1abbe8f69dacc414cdf206d
+--- /dev/null
++++ b/drivers/misc/xiaomi_nodes/mi6.c
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Aggregate KG6 counters only. No task identifiers, application names or paths. */
++#include <linux/module.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/rothko_mi6.h>
++
++atomic64_t mi6_counts[MI6_EVENTS];
++bool mi6_scene = IS_ENABLED(CONFIG_ROTHKO_MI_MEM_ENGINE);
++bool mi6_exit = IS_ENABLED(CONFIG_ROTHKO_MI_PROC_EXIT);
++bool mi6_binder = IS_ENABLED(CONFIG_ROTHKO_MI_BINDER_PRIO);
++bool mi6_pool, mi6_retry;
++
++#ifdef CONFIG_ROTHKO_MI_MEM_ENGINE
++module_param_named(mi_mem_engine, mi6_scene, bool, 0644);
++#endif
++#ifdef CONFIG_ROTHKO_MI_PROC_EXIT
++module_param_named(mi_proc_exit, mi6_exit, bool, 0644);
++#endif
++#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
++module_param_named(binder_prio, mi6_binder, bool, 0644);
++#endif
++#ifdef CONFIG_ROTHKO_MI_MEMPOOL
++static int mi6_pool_set(const char *value, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(value, kp);
++
++	if (!ret)
++		mi_pool_toggle();
++	return ret;
++}
++
++static const struct kernel_param_ops mi6_pool_ops = {
++	.set = mi6_pool_set,
++	.get = param_get_bool,
++};
++module_param_cb(mi_mempool, &mi6_pool_ops, &mi6_pool, 0644);
++#endif
++#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
++module_param_named(mi_async_reclaim, mi6_retry, bool, 0644);
++#endif
++
++static int mi6_show(struct seq_file *m, void *data)
++{
++	static const char * const names[] = {
++		"scene_start", "watermark_hits", "exit_nice", "binder_hints",
++		"pool_refill", "pool_hits", "pool_drain", "pool_pages",
++		"retry_queued", "retry_completed", "retry_reclaimed", "retry_full",
++		"limit_updates", "boost_updates",
++	};
++	unsigned int i;
++
++	BUILD_BUG_ON(ARRAY_SIZE(names) != MI6_EVENTS);
++	for (i = 0; i < MI6_EVENTS; ++i)
++		seq_printf(m, "%s=%lld\n", names[i], atomic64_read(&mi6_counts[i]));
++	return 0;
++}
++
++static int __init mi6_init(void)
++{
++	return proc_create_single("mi6_status", 0444, NULL, mi6_show) ? 0 : -ENOMEM;
++}
++module_init(mi6_init);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/xiaomi_nodes/mi_mempool.c b/drivers/misc/xiaomi_nodes/mi_mempool.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..df9a9201f40b169aa32268309b29413ad9ff9298
+--- /dev/null
++++ b/drivers/misc/xiaomi_nodes/mi_mempool.c
+@@ -0,0 +1,208 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* MiCode bixi-v-oss mi-perf/mi_mempool, adapted to the KG6 frozen-page
++ * allocator. Single-node, order zero. The reserve owns ordinary referenced
++ * pages until the final handoff. Do not use struct page union fields.
++ */
++#include <linux/cred.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/page_ref.h>
++#include <linux/proc_fs.h>
++#include <linux/rothko_mi6.h>
++#include <linux/sched/signal.h>
++#include <linux/shrinker.h>
++#include <linux/vmstat.h>
++#include <linux/workqueue.h>
++#include <trace/hooks/mm.h>
++
++#define MI_POOL_MAX 2048U
++#define MI_REFILL_BATCH 64U
++static struct page *mi_pages[MI_POOL_MAX];
++static unsigned int mi_nr;
++static unsigned long mi_pause;
++static DEFINE_SPINLOCK(mi_pool_lock);
++
++static bool mi_pool_match(unsigned int uid, const char *name, int adj)
++{
++	if (uid == 1000 && !strcmp(name, "system_server"))
++		return adj <= -900;
++	if ((uid == 1000 || uid == 1003) && adj <= -900 &&
++	    (!strcmp(name, "surfaceflinger") || !strncmp(name, "composer", 8)))
++		return true;
++	if (uid >= 100000 || adj > 0)
++		return false;
++	return !strcmp(name, "com.miui.home") || !strcmp(name, ".globallauncher") ||
++	       !strcmp(name, "ndroid.systemui");
++}
++
++static struct page *mi_pool_take(bool recall)
++{
++	struct page *page = NULL;
++	unsigned long flags;
++
++	spin_lock_irqsave(&mi_pool_lock, flags);
++	if (recall)
++		mi_pause = jiffies + 5 * HZ;
++	if (mi_nr && (recall || READ_ONCE(mi6_pool))) {
++		page = mi_pages[--mi_nr];
++		mi_pages[mi_nr] = NULL;
++		atomic64_dec(&mi6_counts[MI6_STOCK]);
++	}
++	spin_unlock_irqrestore(&mi_pool_lock, flags);
++	return page;
++}
++
++static bool mi_pool_allowed(gfp_t mask, int order, int mt)
++{
++	/* Match allocator preparation, zone, tagging and migration type. */
++	return !order && mt == MIGRATE_UNMOVABLE &&
++		(mask & __GFP_DIRECT_RECLAIM) &&
++		!(mask & (__GFP_DMA | __GFP_DMA32 | __GFP_HIGHMEM |
++			  __GFP_THISNODE | __GFP_MOVABLE | __GFP_RECLAIMABLE |
++			  __GFP_MEMALLOC | __GFP_ZEROTAGS | __GFP_SKIP_ZERO |
++			  __GFP_SKIP_KASAN | __GFP_NOFAIL | __GFP_HIGH));
++}
++
++static void mi_mempool_alloc_reclaim(void *unused, gfp_t mask, int order,
++				     int flags, int mt, struct page **out)
++{
++	struct page *page;
++	struct task_struct *leader;
++	char name[TASK_COMM_LEN];
++
++	if (!READ_ONCE(mi6_pool) || *out || !READ_ONCE(mi_nr) ||
++	    !mi_pool_allowed(mask, order, mt) ||
++	    (current->flags & (PF_KTHREAD | PF_EXITING | PF_MEMALLOC)))
++		return;
++	leader = current->group_leader;
++	get_task_comm(name, leader);
++	if (!mi_pool_match(__kuid_val(current_uid()), name,
++			   READ_ONCE(current->signal->oom_score_adj)))
++		return;
++	page = mi_pool_take(false);
++	if (!page)
++		return;
++	/* KG6 sets the caller's initial reference after __alloc_pages_slowpath.
++	 * Never export an extra reference or hand out a shared page.
++	 */
++	if (unlikely(!page_ref_freeze(page, 1))) {
++		__free_page(page);
++		mi6_count(MI6_DRAIN);
++		return;
++	}
++	*out = page;
++	mi6_count(MI6_HIT);
++}
++
++static unsigned long mi_pool_count(struct shrinker *s, struct shrink_control *sc)
++{
++	unsigned int n = READ_ONCE(mi_nr);
++
++	return n ? n : SHRINK_EMPTY;
++}
++
++static unsigned long mi_pool_drain(unsigned long budget)
++{
++	unsigned long i;
++
++	for (i = 0; i < budget; i++) {
++		struct page *page = mi_pool_take(true);
++
++		if (!page)
++			break;
++		__free_page(page);
++		mi6_count(MI6_DRAIN);
++	}
++	return i;
++}
++
++static unsigned long mi_pool_scan(struct shrinker *s, struct shrink_control *sc)
++{
++	return mi_pool_drain(sc->nr_to_scan);
++}
++
++static void mi_refill_work(struct work_struct *work);
++static DECLARE_DELAYED_WORK(mi_refill, mi_refill_work);
++static bool mi_pool_ready;
++
++void mi_pool_toggle(void)
++{
++	if (READ_ONCE(mi_pool_ready))
++		mod_delayed_work(system_wq, &mi_refill, 0);
++}
++
++static void mi_refill_work(struct work_struct *work)
++{
++	unsigned int i;
++	unsigned long flags;
++	bool again = false;
++
++	if (!READ_ONCE(mi6_pool)) {
++		if (READ_ONCE(mi_nr))
++			mi_pool_drain(MI_POOL_MAX);
++		return;
++	}
++	for (i = 0; i < MI_REFILL_BATCH; i++) {
++		struct page *page;
++		struct zone *zone;
++
++		if (READ_ONCE(mi_nr) >= MI_POOL_MAX ||
++		    time_before(jiffies, READ_ONCE(mi_pause)))
++			break;
++		/* No direct reclaim, kswapd wakeup or emergency reserves. */
++		page = alloc_page((GFP_KERNEL & ~__GFP_RECLAIM) | __GFP_ZERO |
++				  __GFP_NOWARN | __GFP_NOMEMALLOC);
++		if (!page)
++			break;
++		zone = page_zone(page);
++		if (zone_idx(zone) != ZONE_NORMAL ||
++		    zone_page_state(zone, NR_FREE_PAGES) <= high_wmark_pages(zone) + MI_POOL_MAX) {
++			__free_page(page);
++			break;
++		}
++		spin_lock_irqsave(&mi_pool_lock, flags);
++		if (READ_ONCE(mi6_pool) && mi_nr < MI_POOL_MAX &&
++		    time_after_eq(jiffies, mi_pause)) {
++			mi_pages[mi_nr++] = page;
++			mi6_count(MI6_STOCK);
++			mi6_count(MI6_REFILL);
++			page = NULL;
++		}
++		spin_unlock_irqrestore(&mi_pool_lock, flags);
++		if (page) {
++			__free_page(page);
++			break;
++		}
++	}
++	again = i == MI_REFILL_BATCH && READ_ONCE(mi_nr) < MI_POOL_MAX;
++	if (READ_ONCE(mi6_pool))
++		schedule_delayed_work(&mi_refill, again ? msecs_to_jiffies(300) : 2 * HZ);
++	else
++		mi_pool_drain(MI_POOL_MAX);
++}
++
++static int __init mi_pool_init(void)
++{
++	struct shrinker *s = shrinker_alloc(0, "mi_mempool");
++	int ret;
++
++	if (!s)
++		return -ENOMEM;
++	mi_pause = jiffies;
++	s->count_objects = mi_pool_count;
++	s->scan_objects = mi_pool_scan;
++	s->seeks = DEFAULT_SEEKS;
++	ret = register_trace_android_vh_alloc_pages_reclaim_bypass(
++		mi_mempool_alloc_reclaim, NULL);
++	if (ret) {
++		shrinker_free(s);
++		return ret;
++	}
++	shrinker_register(s);
++	WRITE_ONCE(mi_pool_ready, true);
++	if (READ_ONCE(mi6_pool))
++		mi_pool_toggle();
++	return 0;
++}
++late_initcall(mi_pool_init);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/xiaomi_nodes/mi_powersave.c b/drivers/misc/xiaomi_nodes/mi_powersave.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e41752a80f50001146a2afa0c96900188513da1d
+--- /dev/null
++++ b/drivers/misc/xiaomi_nodes/mi_powersave.c
+@@ -0,0 +1,277 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (C) 2024 Xiaomi Inc.
++ * Power_PowerSaveModeV2, adapted from MiCode piano-w-oss
++ * drivers/mihw/powersave/{powersave_main,soc_policy_control}.c.
++ * One maximum QoS constraint per actual CPUFreq policy, no minimum boost.
++ */
++#include <linux/cpu.h>
++#include <linux/cpufreq.h>
++#include <linux/kobject.h>
++#include <linux/module.h>
++#include <linux/pm_qos.h>
++#include <linux/rothko_mi6.h>
++#include <linux/sysfs.h>
++
++#define MI_CPUS 8
++#define MI_BUF 128
++struct mi_policy {
++	struct freq_qos_request req;
++	struct cpufreq_policy *policy;
++	s32 cap;
++};
++
++static DEFINE_MUTEX(mi_limit_lock);
++static struct mi_policy mi_policies[MI_CPUS];
++static char mi_limits[MI_BUF] = "reset";
++static bool mi_boost;
++static bool mi_power_on = true;
++
++static int mi_parse_limits(char *buf, unsigned int *rates)
++{
++	char *token;
++	unsigned int cpu = MI_CPUS, rate, i;
++	bool any = false;
++
++	for (i = 0; i < MI_CPUS; i++)
++		rates[i] = 100;
++	buf = strim(buf);
++	if (!strcmp(buf, "reset"))
++		return 0;
++	while ((token = strsep(&buf, " \t\r\n")) != NULL) {
++		if (!*token)
++			continue;
++		if (cpu == MI_CPUS) {
++			if (strncmp(token, "cpu", 3) || kstrtouint(token + 3, 10, &cpu) ||
++			    cpu >= MI_CPUS)
++				return -EINVAL;
++		} else {
++			char *dot = strchr(token, '.');
++
++			/* Accept the vendor decimal syntax, rounding down as upstream. */
++			if (dot) {
++				char *c = dot + 1;
++
++				if (!*c || dot == token)
++					return -EINVAL;
++				for (; *c; c++)
++					if (*c < '0' || *c > '9')
++						return -EINVAL;
++				*dot = 0;
++				if (!strcmp(token, "100") && strspn(dot + 1, "0") != strlen(dot + 1))
++					return -EINVAL;
++			}
++			if (kstrtouint(token, 10, &rate) || rate > 100)
++				return -EINVAL;
++			rates[cpu] = rate;
++			any = true;
++			cpu = MI_CPUS;
++		}
++	}
++	return any && cpu == MI_CPUS ? 0 : -EINVAL;
++}
++
++static unsigned int mi_freq_index(unsigned int max_index, unsigned int rate)
++{
++	return rate >= 100 ? 0 : max_index * (100 - rate) / 100;
++}
++
++static s32 mi_cap(struct cpufreq_policy *p, unsigned int rate)
++{
++	struct cpufreq_frequency_table *entry;
++	unsigned int i, n = 0, freq = UINT_MAX, rank;
++
++	if (rate >= 100)
++		return FREQ_QOS_MAX_DEFAULT_VALUE;
++	if (!p->freq_table)
++		return -ENODEV;
++	cpufreq_for_each_valid_entry(entry, p->freq_table)
++		n++;
++	if (!n || n > 1024)
++		return -EINVAL;
++	rank = mi_freq_index(n - 1, rate);
++	/* Preserve the MiCode descending-index mapping for either table order. */
++	for (i = 0; i <= rank; i++) {
++		unsigned int next = 0;
++
++		cpufreq_for_each_valid_entry(entry, p->freq_table)
++			if (entry->frequency > next && entry->frequency < freq)
++				next = entry->frequency;
++		if (!next)
++			break;
++		freq = next;
++	}
++	return freq > INT_MAX ? -EINVAL : (s32)freq;
++}
++
++static int mi_power_update(const char *limit, bool boost, bool on)
++{
++	unsigned int rates[MI_CPUS], i, cpu;
++	s32 caps[MI_CPUS];
++	struct cpufreq_policy *held[MI_CPUS] = {};
++	char buf[MI_BUF];
++	int ret;
++
++	strscpy(buf, limit, sizeof(buf));
++	ret = mi_parse_limits(buf, rates);
++	if (ret)
++		return ret;
++	for (i = 0; i < MI_CPUS; i++)
++		caps[i] = FREQ_QOS_MAX_DEFAULT_VALUE;
++	for (cpu = 0; on && !boost && cpu < MI_CPUS; cpu++) {
++		struct cpufreq_policy *p;
++		s32 cap;
++
++		if (rates[cpu] == 100)
++			continue;
++		if (cpu >= nr_cpu_ids || !cpu_possible(cpu)) {
++			ret = -ENODEV;
++			goto out;
++		}
++		p = cpufreq_cpu_get(cpu);
++		if (!p) {
++			ret = -ENODEV;
++			goto out;
++		}
++		held[cpu] = p;
++		i = cpumask_first(p->related_cpus);
++		if (i >= MI_CPUS) {
++			ret = -ERANGE;
++			goto out;
++		}
++		cap = mi_cap(p, rates[cpu]);
++		if (cap < 0) {
++			ret = cap;
++			goto out;
++		}
++		caps[i] = min(caps[i], cap);
++		if (!mi_policies[i].policy) {
++			ret = freq_qos_add_request(&p->constraints, &mi_policies[i].req,
++						   FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE);
++			if (ret < 0)
++				goto out;
++			mi_policies[i].policy = p;
++			mi_policies[i].cap = FREQ_QOS_MAX_DEFAULT_VALUE;
++		} else if (mi_policies[i].policy != p) {
++			ret = -EAGAIN;
++			goto out;
++		}
++	}
++	for (i = 0; i < MI_CPUS; i++) {
++		if (!mi_policies[i].policy)
++			continue;
++		ret = freq_qos_update_request(&mi_policies[i].req, caps[i]);
++		if (ret < 0) {
++			while (i) {
++				i--;
++				if (mi_policies[i].policy)
++					freq_qos_update_request(&mi_policies[i].req,
++								mi_policies[i].cap);
++			}
++			goto out;
++		}
++	}
++	for (i = 0; i < MI_CPUS; i++)
++		mi_policies[i].cap = caps[i];
++	ret = 0;
++out:
++	for (i = 0; i < MI_CPUS; i++)
++		if (held[i])
++			cpufreq_cpu_put(held[i]);
++	return ret;
++}
++
++static int mi_policy_notice(struct notifier_block *nb, unsigned long action, void *data)
++{
++	unsigned int i;
++
++	if (action != CPUFREQ_REMOVE_POLICY)
++		return NOTIFY_DONE;
++	mutex_lock(&mi_limit_lock);
++	for (i = 0; i < MI_CPUS; i++) {
++		if (mi_policies[i].policy != data)
++			continue;
++		freq_qos_remove_request(&mi_policies[i].req);
++		mi_policies[i].policy = NULL;
++	}
++	mutex_unlock(&mi_limit_lock);
++	return NOTIFY_OK;
++}
++
++static struct notifier_block mi_nb = { .notifier_call = mi_policy_notice };
++
++static ssize_t mi_power_show(struct kobject *k, struct kobj_attribute *attr, char *buf)
++{
++	ssize_t len;
++
++	mutex_lock(&mi_limit_lock);
++	if (!strcmp(attr->attr.name, "limit_buf"))
++		len = sysfs_emit(buf, "%s\n", mi_limits);
++	else
++		len = sysfs_emit(buf, "%u\n",
++				 !strcmp(attr->attr.name, "boost") ? mi_boost : mi_power_on);
++	mutex_unlock(&mi_limit_lock);
++	return len;
++}
++
++static ssize_t mi_power_store(struct kobject *k, struct kobj_attribute *attr,
++			      const char *buf, size_t n)
++{
++	bool limit = !strcmp(attr->attr.name, "limit_buf");
++	bool boost = !strcmp(attr->attr.name, "boost");
++	bool b, on;
++	char text[MI_BUF];
++	char *arg;
++	int ret = 0;
++
++	if (!n || n >= MI_BUF || memchr(buf, 0, n))
++		return -EINVAL;
++	memcpy(text, buf, n);
++	text[n] = 0;
++	arg = strim(text);
++	cpus_read_lock();
++	mutex_lock(&mi_limit_lock);
++	b = mi_boost;
++	on = mi_power_on;
++	if (!limit)
++		ret = (!strcmp(arg, "0") || !strcmp(arg, "1")) ?
++			kstrtobool(arg, boost ? &b : &on) : -EINVAL;
++	if (!ret)
++		ret = mi_power_update(limit ? arg : mi_limits, b, on);
++	if (!ret) {
++		if (limit)
++			strscpy(mi_limits, arg, sizeof(mi_limits));
++		mi_boost = b;
++		mi_power_on = on;
++		mi6_count(boost ? MI6_BOOST : MI6_LIMIT);
++	}
++	mutex_unlock(&mi_limit_lock);
++	cpus_read_unlock();
++	return ret ? ret : (ssize_t)n;
++}
++
++static struct kobj_attribute mi_limit_attr = __ATTR(limit_buf, 0644, mi_power_show, mi_power_store);
++static struct kobj_attribute mi_boost_attr = __ATTR(boost, 0644, mi_power_show, mi_power_store);
++static struct kobj_attribute mi_power_attr = __ATTR(enable, 0644, mi_power_show, mi_power_store);
++static struct attribute *mi_power_attrs[] = {
++	&mi_limit_attr.attr, &mi_boost_attr.attr, &mi_power_attr.attr, NULL,
++};
++static const struct attribute_group mi_power_group = { .attrs = mi_power_attrs };
++
++static int __init mi_power_init(void)
++{
++	struct kobject *obj;
++	int ret;
++
++	ret = cpufreq_register_notifier(&mi_nb, CPUFREQ_POLICY_NOTIFIER);
++	if (ret)
++		return ret;
++	obj = kobject_create_and_add("powersave", NULL);
++	ret = obj ? sysfs_create_group(obj, &mi_power_group) : -ENOMEM;
++	if (ret) {
++		kobject_put(obj);
++		cpufreq_unregister_notifier(&mi_nb, CPUFREQ_POLICY_NOTIFIER);
++	}
++	return ret;
++}
++late_initcall(mi_power_init);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/xiaomi_nodes/mi_proc_exit.c b/drivers/misc/xiaomi_nodes/mi_proc_exit.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b29c77c6c6e6c639741f57bb89d3f64c0022fea4
+--- /dev/null
++++ b/drivers/misc/xiaomi_nodes/mi_proc_exit.c
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Adapted from MiCode bixi-v-oss drivers/staging/mi-perf/mi_proc_exit/proc_exit.c */
++#include <linux/module.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/rothko_mi6.h>
++#include <trace/hooks/sched.h>
++
++static void extend_mmput_handler(void *unused, struct mm_struct *mm)
++{
++	int prev_nice = task_nice(current);
++
++	/* Do not reprioritize an unrelated thread dropping an mm reference. */
++	if (!READ_ONCE(mi6_exit) || !mm || current->mm ||
++	    !(current->flags & PF_EXITING) || (current->flags & PF_KTHREAD) ||
++	    !(READ_ONCE(current->group_leader->flags) & PF_EXITING) ||
++	    current->policy != SCHED_NORMAL || prev_nice <= 0)
++		return;
++
++	/* Also cap the camera case at the normal foreground priority. */
++	set_user_nice(current, 0);
++	if (task_nice(current) < prev_nice)
++		mi6_count(MI6_EXIT);
++}
++
++static int __init mi_proc_exit_init(void)
++{
++	return register_trace_android_vh_mmput(extend_mmput_handler, NULL);
++}
++module_init(mi_proc_exit_init);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/xiaomi_nodes/unfairmem.c b/drivers/misc/xiaomi_nodes/unfairmem.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d0b674c31bb23b8b6debeeb42c25c75426e7179
+--- /dev/null
++++ b/drivers/misc/xiaomi_nodes/unfairmem.c
+@@ -0,0 +1,187 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Adapted from MiCode bixi-v-oss drivers/staging/mi_mem_engine/unfairmem.c
++ * Performance_UnfairMem, original author huzhongyang.
++ */
++#include <linux/cred.h>
++#include <linux/jiffies.h>
++#include <linux/module.h>
++#include <linux/pid.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/sched/signal.h>
++#include <linux/uaccess.h>
++#include <linux/rothko_mi6.h>
++
++#define MAX_PIDS 5
++#define APP_START_EXIT 1
++static DEFINE_SPINLOCK(scene_lock);
++static struct pid *scene_pids[MAX_PIDS], *sf_pid;
++static unsigned long scene_end;
++static bool scene_live;
++
++static unsigned long mi_scene_reduce(unsigned long mark, unsigned long floor)
++{
++	return mark > floor ? max(mark - mark / 4, floor) : mark;
++}
++
++/* The KG6 hook does not provide the zone. Apply immediately after it so
++ * this particular zone's true minimum (including boost) remains a floor.
++ */
++unsigned long mi6_scene_mark(unsigned long mark, unsigned long floor)
++{
++	unsigned long flags, next = mark;
++	int i;
++
++	if (!READ_ONCE(mi6_scene) || !READ_ONCE(scene_live) || mark <= floor ||
++	    time_after_eq(jiffies, READ_ONCE(scene_end)))
++		return mark;
++	spin_lock_irqsave(&scene_lock, flags);
++	if (scene_live && time_before(jiffies, scene_end))
++		for (i = 0; i < MAX_PIDS; ++i)
++			if (scene_pids[i] == task_pid(current)) {
++				next = mi_scene_reduce(mark, floor);
++				break;
++			}
++	spin_unlock_irqrestore(&scene_lock, flags);
++	if (next != mark)
++		mi6_count(MI6_WMARK);
++	return next;
++}
++
++static int mi_scene_parse(char *buf, int *args, bool sf)
++{
++	char *word;
++	int n = 0;
++
++	while ((word = strsep(&buf, " \t\r\n")) != NULL) {
++		if (!*word)
++			continue;
++		if (n >= (sf ? 1 : MAX_PIDS) || kstrtoint(word, 10, &args[n]) ||
++		    args[n] < 0)
++			return -EINVAL;
++		n++;
++	}
++	if (!n || (!sf && (args[0] > 2 ||
++	    (args[0] == APP_START_EXIT && (n < 2 || !args[1])))))
++		return -EINVAL;
++	return n;
++}
++
++static ssize_t mi_scene_write(struct file *file, const char __user *user,
++			      size_t count, loff_t *ppos)
++{
++	char buf[128];
++	int args[MAX_PIDS], i, n, ret = 0;
++	struct pid *fresh[MAX_PIDS] = {};
++	bool sf = !!pde_data(file_inode(file));
++	unsigned long flags;
++
++	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID) &&
++	    !uid_eq(current_euid(), KUIDT_INIT(1000)))
++		return -EPERM;
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, user, count))
++		return -EFAULT;
++	if (memchr(buf, 0, count))
++		return -EINVAL;
++	buf[count] = 0;
++	n = mi_scene_parse(buf, args, sf);
++	if (n < 0)
++		return n;
++
++	if (sf || args[0] == APP_START_EXIT) {
++		for (i = sf ? 0 : 1; i < n; i++) {
++			struct pid *p;
++
++			if (!args[i])
++				continue;
++			p = find_get_pid(args[i]);
++			if (!p) {
++				if (sf || i == 1) {
++					ret = -ESRCH;
++					goto out;
++				}
++				continue;
++			}
++			fresh[sf ? 0 : i - 1] = p;
++		}
++	}
++	spin_lock_irqsave(&scene_lock, flags);
++	if (sf) {
++		swap(fresh[0], sf_pid);
++	} else {
++		bool active = args[0] == APP_START_EXIT && READ_ONCE(mi6_scene);
++
++		if (active && sf_pid)
++			fresh[MAX_PIDS - 1] = get_pid(sf_pid);
++		for (i = 0; i < MAX_PIDS; i++)
++			swap(fresh[i], scene_pids[i]);
++		WRITE_ONCE(scene_end, jiffies + 2 * HZ);
++		WRITE_ONCE(scene_live, active);
++		if (active)
++			mi6_count(MI6_SCENE);
++	}
++	spin_unlock_irqrestore(&scene_lock, flags);
++out:
++	for (i = 0; i < MAX_PIDS; i++)
++		put_pid(fresh[i]);
++	return ret ? ret : (ssize_t)count;
++}
++
++static int mi_scene_show(struct seq_file *m, void *v)
++{
++	unsigned long flags;
++	int ids[MAX_PIDS], sf, i;
++	bool active;
++
++	spin_lock_irqsave(&scene_lock, flags);
++	active = scene_live && READ_ONCE(mi6_scene) && time_before(jiffies, scene_end);
++	sf = pid_vnr(sf_pid);
++	for (i = 0; i < MAX_PIDS; i++)
++		ids[i] = active ? pid_vnr(scene_pids[i]) : 0;
++	spin_unlock_irqrestore(&scene_lock, flags);
++	if (m->private) {
++		seq_printf(m, "surfaceflinger PID :\n%d\n", sf);
++	} else {
++		seq_printf(m, "BOOST_SCENE: %d\n%d PID Array:\n", active, MAX_PIDS);
++		for (i = 0; i < MAX_PIDS; i++)
++			if (ids[i])
++				seq_printf(m, "%d ", ids[i]);
++		seq_putc(m, '\n');
++	}
++	return 0;
++}
++
++static int mi_scene_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, mi_scene_show, pde_data(inode));
++}
++
++static const struct proc_ops mi_scene_ops = {
++	.proc_open = mi_scene_open,
++	.proc_read = seq_read,
++	.proc_write = mi_scene_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int __init unfair_mem_init(void)
++{
++	struct proc_dir_entry *scene, *sf;
++	struct proc_dir_entry *dir = proc_mkdir("mi_mem_engine", NULL);
++
++	if (!dir)
++		return -ENOMEM;
++	scene = proc_create("scene_tid", 0660, dir, &mi_scene_ops);
++	sf = proc_create_data("sf_pid", 0660, dir, &mi_scene_ops, &sf_pid);
++	if (!scene || !sf) {
++		remove_proc_subtree("mi_mem_engine", NULL);
++		return -ENOMEM;
++	}
++	proc_set_user(scene, GLOBAL_ROOT_UID, KGIDT_INIT(1000));
++	proc_set_user(sf, GLOBAL_ROOT_UID, KGIDT_INIT(1000));
++	return 0;
++}
++module_init(unfair_mem_init);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/xiaomi_nodes/xiaomi_metis.c b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
+index 5137437a725cd2dbf35910f4e835733dc735b3d8..1ac86097582ff6f23253b8da415d295debe7abfa 100644
+--- a/drivers/misc/xiaomi_nodes/xiaomi_metis.c
++++ b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
+@@ -20,6 +20,7 @@
+ 
+ #include <linux/atomic.h>
+ #include <linux/rothko_metis.h>
++#include <linux/rothko_mi6.h>
+ #include <linux/bitops.h>
+ #include <linux/cpufreq.h>
+ #include <linux/jiffies.h>
+@@ -1099,29 +1100,95 @@ static void metis_futex_clear_owner_art_mutex(int tid)
+ }
+ 
+ /* ---- Binder hooks (stock do_set_binder_vip @ 0x954) ---- */
++#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
++/* MiCode tanzanite-w-oss binder_prio launch paths. Use one bounded
++ * Metis propagation slot instead of changing the process' RT policy.
++ */
++static bool mi_ui_route(const char *src, const char *thread, const char *dst)
++{
++	if (!strcmp(src, "com.miui.home"))
++		return (!strcmp(thread, "RenderThread") && !strcmp(dst, "surfaceflinger")) ||
++		       ((!strcmp(thread, src) || strstr(thread, "binder:")) &&
++			!strcmp(dst, "system_server"));
++	if (!strcmp(src, "ndroid.systemui"))
++		return (!strcmp(thread, "wmshell.main") || !strcmp(thread, "ll.splashscreen")) &&
++		       (!strcmp(dst, "com.miui.home") || !strcmp(dst, "system_server"));
++	if (!strcmp(src, "system_server"))
++		return strstr(thread, "binder:") && !strcmp(dst, "ndroid.systemui");
++	return !strcmp(src, "surfaceflinger") && strstr(thread, "binder:") &&
++	       (!strcmp(dst, "composer@3.4-se") || !strncmp(dst, "composer", 8));
++}
++
++static bool mi_ui_binder(struct task_struct *caller, struct task_struct *target)
++{
++	char src[TASK_COMM_LEN], thread[TASK_COMM_LEN], dst[TASK_COMM_LEN];
++	bool match = false;
++
++	if (!READ_ONCE(mi6_binder) ||
++	    (READ_ONCE(caller->policy) != SCHED_FIFO &&
++	     READ_ONCE(caller->policy) != SCHED_RR))
++		return false;
++	rcu_read_lock();
++	if (pid_alive(caller) && pid_alive(target) &&
++	    !(READ_ONCE(caller->flags) & (PF_EXITING | PF_KTHREAD)) &&
++	    !(READ_ONCE(target->flags) & (PF_EXITING | PF_KTHREAD))) {
++		get_task_comm(src, caller->group_leader);
++		get_task_comm(thread, caller);
++		get_task_comm(dst, target->group_leader);
++		match = mi_ui_route(src, thread, dst);
++	}
++	rcu_read_unlock();
++	return match;
++}
++#endif
++
+ static void metis_binder_set_priority_hook(void *ignore,
+ 					   struct binder_transaction *t,
+ 					   struct task_struct *task)
+ {
+ 	struct task_struct *caller;
++	bool linked, ui = false;
+ 
+ 	if (!t || !task || !READ_ONCE(mi_fboost_enable))
+ 		return;
+-	caller = (t->from && t->from->task) ? t->from->task : current;
+-	if (t->flags & TF_ONE_WAY) {
+-		if (!metis_async_link_enabled())
+-			return;
+-		if (READ_ONCE(metis_vip(caller)) & METIS_VIP_ASYNC_BINDER)
+-			metis_hook_boost_task(task, METIS_VIP_BINDER,
+-					      METIS_BINDER_ASYNC_JIFFIES,
+-					      NULL);
++	/* A transaction can lose its sender concurrently. Pin it before
++	 * inspecting its group. Do not nest a Metis operation under t->lock.
++	 */
++	spin_lock(&t->lock);
++	caller = t->from ? t->from->task : NULL;
++	if (caller)
++		get_task_struct(caller);
++	spin_unlock(&t->lock);
++	if (!caller) {
++		if (t->flags & TF_ONE_WAY) {
++			if (metis_async_link_enabled() &&
++			    (READ_ONCE(metis_vip(current)) & METIS_VIP_ASYNC_BINDER))
++				metis_hook_boost_task(task, METIS_VIP_BINDER,
++						      METIS_BINDER_ASYNC_JIFFIES, NULL);
++		} else if (metis_link_boost_enabled() && metis_vip_task_generic(current)) {
++			metis_hook_boost_task(task, METIS_VIP_BINDER, METIS_BINDER_SYNC_JIFFIES, NULL);
++		}
+ 		return;
+ 	}
++	if (t->flags & TF_ONE_WAY) {
++		if (metis_async_link_enabled() &&
++		    (READ_ONCE(metis_vip(caller)) & METIS_VIP_ASYNC_BINDER))
++			metis_hook_boost_task(task, METIS_VIP_BINDER, METIS_BINDER_ASYNC_JIFFIES, NULL);
++		goto out;
++	}
+ 	if (!metis_link_boost_enabled())
+-		return;
+-	if (metis_vip_task_generic(caller))
+-		metis_hook_boost_task(task, METIS_VIP_BINDER,
+-				      METIS_BINDER_SYNC_JIFFIES, NULL);
++		goto out;
++	linked = metis_vip_task_generic(caller);
++#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
++	if (!linked && mi_ui_binder(caller, task)) {
++		ui = true;
++		mi6_count(MI6_BINDER);
++	}
++#endif
++	if (linked || ui)
++		metis_hook_boost_task(task, METIS_VIP_BINDER, METIS_BINDER_SYNC_JIFFIES, NULL);
++out:
++	put_task_struct(caller);
+ }
+ 
+ static void metis_binder_restore_priority_hook(void *ignore,
+diff --git a/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c b/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c
+index 1c305f9d88886d45164a1c09836016d9adcabfc2..255027d9e9ac6c625c8b558748979ce2edec9910 100644
+--- a/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c
++++ b/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c
+@@ -80,6 +80,7 @@ static struct proc_dir_entry *touch_boost_dir;
+ 
+ static int __init xiaomi_proc_nodes_init(void)
+ {
++#if !IS_ENABLED(CONFIG_ROTHKO_MI_MEM_ENGINE)
+ 	mi_mem_engine_dir = proc_mkdir("mi_mem_engine", NULL);
+ 	if (!mi_mem_engine_dir) {
+ 		pr_err("failed to create /proc/mi_mem_engine\n");
+@@ -94,13 +95,13 @@ static int __init xiaomi_proc_nodes_init(void)
+ 		return -ENOMEM;
+ 	}
+ 
++#endif
+ #if !IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST)
+ 		touch_boost_dir = proc_mkdir("touch_boost", NULL);
+ 		if (!touch_boost_dir) {
+ 			pr_err("failed to create /proc/touch_boost\n");
+-			remove_proc_entry("scene_tid", mi_mem_engine_dir);
+-			remove_proc_entry("mi_mem_engine", NULL);
+-			mi_mem_engine_dir = NULL;
++			if (mi_mem_engine_dir)
++				remove_proc_subtree("mi_mem_engine", NULL);
+ 			return -ENOMEM;
+ 		}
+ 
+@@ -109,17 +110,13 @@ static int __init xiaomi_proc_nodes_init(void)
+ 			pr_err("failed to create /proc/touch_boost/force_stop_boost\n");
+ 			remove_proc_entry("touch_boost", NULL);
+ 			touch_boost_dir = NULL;
+-			remove_proc_entry("scene_tid", mi_mem_engine_dir);
+-			remove_proc_entry("mi_mem_engine", NULL);
+-			mi_mem_engine_dir = NULL;
++			if (mi_mem_engine_dir)
++				remove_proc_subtree("mi_mem_engine", NULL);
+ 			return -ENOMEM;
+ 		}
+ 
+ #endif
+ 
+-	pr_info("registered /proc/mi_mem_engine/scene_tid%s\n",
+-		IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST) ? "" :
+-		" and /proc/touch_boost/force_stop_boost");
+ 	return 0;
+ }
+ 
+@@ -129,8 +126,8 @@ static void __exit xiaomi_proc_nodes_exit(void)
+ 		remove_proc_entry("force_stop_boost", touch_boost_dir);
+ 		remove_proc_entry("touch_boost", NULL);
+ 	}
+-	remove_proc_entry("scene_tid", mi_mem_engine_dir);
+-	remove_proc_entry("mi_mem_engine", NULL);
++	if (mi_mem_engine_dir)
++		remove_proc_subtree("mi_mem_engine", NULL);
+ }
+ 
+ module_init(xiaomi_proc_nodes_init);
+diff --git a/include/linux/rothko_mi6.h b/include/linux/rothko_mi6.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..32f95d852d71679972ae01c2b39a249379dbb0ab
+--- /dev/null
++++ b/include/linux/rothko_mi6.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_ROTHKO_MI6_H
++#define _LINUX_ROTHKO_MI6_H
++#include <linux/atomic.h>
++#include <linux/types.h>
++
++enum mi6_event {
++	MI6_SCENE, MI6_WMARK, MI6_EXIT, MI6_BINDER,
++	MI6_REFILL, MI6_HIT, MI6_DRAIN, MI6_STOCK,
++	MI6_QUEUED, MI6_RETRIED, MI6_FREED, MI6_BUSY,
++	MI6_LIMIT, MI6_BOOST, MI6_EVENTS
++};
++extern atomic64_t mi6_counts[MI6_EVENTS];
++extern bool mi6_scene, mi6_exit, mi6_binder, mi6_pool, mi6_retry;
++
++static inline void mi6_count(enum mi6_event id)
++{
++	atomic64_inc(&mi6_counts[id]);
++}
++
++void mi_pool_toggle(void);
++unsigned long mi6_scene_mark(unsigned long mark, unsigned long floor);
++#endif
+diff --git a/mm/mi_async_reclaim.h b/mm/mi_async_reclaim.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4a27052e8e3ce77db5af8cf8dcba6c58b98d193
+--- /dev/null
++++ b/mm/mi_async_reclaim.h
+@@ -0,0 +1,110 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* MiCode piano-w-oss mi_async_reclaim, KG6 adaptation private to vmscan.
++ * No extra folio flag bits. Only the restricted file case is unambiguous.
++ */
++#define MI_RETRY_MAX 256U
++static LIST_HEAD(mi_retry_list);
++static DEFINE_SPINLOCK(mi_retry_lock);
++static DECLARE_WAIT_QUEUE_HEAD(mi_retry_wait);
++static unsigned int mi_retry_nr;
++static struct task_struct *mi_retry_task;
++
++static bool mi_retry_eligible(struct folio *folio, struct scan_control *sc)
++{
++	return READ_ONCE(mi6_retry) && READ_ONCE(mi_retry_task) &&
++	       current != READ_ONCE(mi_retry_task) && !sc->target_mem_cgroup &&
++	       !sc->proactive && sc->may_unmap && !sc->order &&
++	       folio_is_file_lru(folio) && !folio_test_anon(folio) &&
++	       !folio_test_large(folio) && !folio_test_dirty(folio) &&
++	       !folio_test_writeback(folio) && !folio_test_mlocked(folio) &&
++	       !folio_test_unevictable(folio) && !folio_test_lru(folio) &&
++	       !folio_test_active(folio) && !folio_test_private(folio);
++}
++
++/* On success the producer transfers exactly its isolation reference and
++ * must never access this folio again. On failure normal putback owns it.
++ */
++static bool mi_retry_enqueue(struct folio *folio)
++{
++	unsigned long flags;
++	bool accepted = false;
++
++	spin_lock_irqsave(&mi_retry_lock, flags);
++	if (READ_ONCE(mi6_retry) && mi_retry_nr < MI_RETRY_MAX) {
++		list_add_tail(&folio->lru, &mi_retry_list);
++		mi_retry_nr++;
++		mi6_count(MI6_QUEUED);
++		accepted = true;
++	} else {
++		mi6_count(MI6_BUSY);
++	}
++	spin_unlock_irqrestore(&mi_retry_lock, flags);
++	if (accepted)
++		wake_up_interruptible(&mi_retry_wait);
++	return accepted;
++}
++
++static int mi_retry_worker(void *arg)
++{
++	set_user_nice(current, 10);
++	set_freezable();
++	while (!kthread_should_stop()) {
++		struct folio *folio;
++		unsigned long flags, freed = 0;
++		LIST_HEAD(batch);
++		struct reclaim_stat stat;
++		struct scan_control sc = {
++			.gfp_mask = GFP_NOFS,
++			.may_unmap = 1,
++			.no_demotion = 1,
++			.priority = DEF_PRIORITY,
++		};
++
++		wait_event_freezable(mi_retry_wait,
++			READ_ONCE(mi_retry_nr) || kthread_should_stop());
++		if (kthread_should_stop())
++			break;
++		spin_lock_irqsave(&mi_retry_lock, flags);
++		if (!mi_retry_nr) {
++			spin_unlock_irqrestore(&mi_retry_lock, flags);
++			continue;
++		}
++		folio = lru_to_folio(&mi_retry_list);
++		list_move(&folio->lru, &batch);
++		mi_retry_nr--;
++		spin_unlock_irqrestore(&mi_retry_lock, flags);
++
++		if (READ_ONCE(mi6_retry) && !folio_test_dirty(folio) &&
++		    !folio_test_writeback(folio) && !folio_test_active(folio) &&
++		    folio_evictable(folio)) {
++			unsigned int saved = memalloc_noreclaim_save();
++
++			/* The generic KG6 reclaim_pages() ignores references.
++			 * Retry with normal reference checks and no swap or writeback.
++			 */
++			freed = shrink_folio_list(&batch, folio_pgdat(folio), &sc,
++						  &stat, false, NULL);
++			memalloc_noreclaim_restore(saved);
++		}
++		while (!list_empty(&batch)) {
++			folio = lru_to_folio(&batch);
++			list_del(&folio->lru);
++			folio_putback_lru(folio);
++		}
++		atomic64_add(freed, &mi6_counts[MI6_FREED]);
++		mi6_count(MI6_RETRIED);
++		cond_resched();
++	}
++	return 0;
++}
++
++static int __init mi_async_init(void)
++{
++	struct task_struct *t = kthread_run(mi_retry_worker, NULL, "kshrink_lruvecd");
++
++	if (IS_ERR(t))
++		return PTR_ERR(t);
++	WRITE_ONCE(mi_retry_task, t);
++	return 0;
++}
++late_initcall(mi_async_init);
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index a26ccc6b6bef9f1f528b21411866c3941cb29a80..dbbc7c09192c5306e56a07827ba7e2b22d42f6e4 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -17,6 +17,7 @@
+ 
+ #include <linux/stddef.h>
+ #include <linux/mm.h>
++#include <linux/rothko_mi6.h>
+ #ifdef CONFIG_ROTHKO_MI_WMARK
+ #include <linux/kobject.h>
+ #include <linux/sysfs.h>
+@@ -4310,6 +4311,10 @@ retry:
+ check_alloc_wmark:
+ 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
+ 		trace_android_vh_get_page_wmark(alloc_flags, &mark);
++#ifdef CONFIG_ROTHKO_MI_MEM_ENGINE
++		if (!order && (gfp_mask & __GFP_DIRECT_RECLAIM))
++			mark = mi6_scene_mark(mark, min_wmark_pages(zone));
++#endif
+ 		if (!zone_watermark_fast(zone, order, mark,
+ 				       ac->highest_zoneidx, alloc_flags,
+ 				       gfp_mask)) {
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 1385e1c9152aa28ed97b81d674207c3cd510028b..450fad01eef02a270883508f57063db0e943088a 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -59,6 +59,7 @@
+ #include <linux/random.h>
+ #include <linux/mmu_notifier.h>
+ #include <linux/memcomp.h>
++#include <linux/rothko_mi6.h>
+ #include <linux/parser.h>
+ 
+ #include <asm/tlbflush.h>
+@@ -955,8 +956,19 @@ enum folio_references {
+ 	FOLIOREF_RECLAIM_CLEAN,
+ 	FOLIOREF_KEEP,
+ 	FOLIOREF_ACTIVATE,
++#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
++	FOLIOREF_MI_RETRY,
++#endif
+ };
+ 
++#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
++static unsigned int shrink_folio_list(struct list_head *folio_list,
++		struct pglist_data *pgdat, struct scan_control *sc,
++		struct reclaim_stat *stat, bool ignore_references,
++		struct mem_cgroup *memcg);
++#include "mi_async_reclaim.h"
++#endif
++
+ static inline bool is_exec_file_folio(const struct folio *folio,
+ 		const vm_flags_t vm_flags)
+ {
+@@ -1107,8 +1119,13 @@ static enum folio_references folio_check_references(struct folio *folio,
+ 	 * 2) Skip the non-shared swapbacked folio mapped solely by
+ 	 *    the exiting or OOM-reaped process.
+ 	 */
+-	if (referenced_ptes == -1)
++	if (referenced_ptes == -1) {
++#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
++		if (mi_retry_eligible(folio, sc))
++			return FOLIOREF_MI_RETRY;
++#endif
+ 		return FOLIOREF_KEEP;
++	}
+ 
+ 	if (lru_gen_enabled()) {
+ #ifdef CONFIG_64BIT
+@@ -1733,6 +1750,15 @@ retry:
+ 		switch (references) {
+ 		case FOLIOREF_ACTIVATE:
+ 			goto activate_locked;
++#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
++		case FOLIOREF_MI_RETRY:
++			stat->nr_ref_keep += nr_pages;
++			trace_android_vh_shrink_folio_lock_owner_clear(folio);
++			folio_unlock(folio);
++			if (mi_retry_enqueue(folio))
++				continue;
++			goto keep;
++#endif
+ 		case FOLIOREF_KEEP:
+ 			stat->nr_ref_keep += nr_pages;
+ 			goto keep_locked;

@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _LINUX_ROTHKO_MI6_H
+#define _LINUX_ROTHKO_MI6_H
+#include <linux/atomic.h>
+#include <linux/types.h>
+
+enum mi6_event {
+	MI6_SCENE, MI6_WMARK, MI6_EXIT, MI6_BINDER,
+	MI6_REFILL, MI6_HIT, MI6_DRAIN, MI6_STOCK,
+	MI6_QUEUED, MI6_RETRIED, MI6_FREED, MI6_BUSY,
+	MI6_LIMIT, MI6_BOOST, MI6_EVENTS
+};
+extern atomic64_t mi6_counts[MI6_EVENTS];
+extern bool mi6_scene, mi6_exit, mi6_binder, mi6_pool, mi6_retry;
+
+static inline void mi6_count(enum mi6_event id)
+{
+	atomic64_inc(&mi6_counts[id]);
+}
+
+void mi_pool_toggle(void);
+unsigned long mi6_scene_mark(unsigned long mark, unsigned long floor);
+#endif

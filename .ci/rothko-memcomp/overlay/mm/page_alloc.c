@@ -17,6 +17,7 @@
 
 #include <linux/stddef.h>
 #include <linux/mm.h>
+#include <linux/rothko_mi6.h>
 #ifdef CONFIG_ROTHKO_MI_WMARK
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
@@ -4310,6 +4311,10 @@ retry:
 check_alloc_wmark:
 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
 		trace_android_vh_get_page_wmark(alloc_flags, &mark);
+#ifdef CONFIG_ROTHKO_MI_MEM_ENGINE
+		if (!order && (gfp_mask & __GFP_DIRECT_RECLAIM))
+			mark = mi6_scene_mark(mark, min_wmark_pages(zone));
+#endif
 		if (!zone_watermark_fast(zone, order, mark,
 				       ac->highest_zoneidx, alloc_flags,
 				       gfp_mask)) {

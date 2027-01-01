@@ -1,6 +1,21 @@
-# Redmi K70 Ultra (rothko) · CLANNAD 6.18.70 · Piano6 + ACK
+# Redmi K70 Ultra (rothko) · CLANNAD 6.18.70 · Mi6 + Piano6 + ACK
 
 This branch builds an ARM64 4 KiB kernel using the WOA KG6 tree at 639b72a303c2fed092eb1ba62f61312a04464573, memcomp with lz4kds, the original WOA Touch Boost and the device fixes for charging, touch, fingerprint, NFC, display and Task Turbo waiters. The release stays 6.18.70-CLANNAD-20270101.
+
+## Six additional controls for KG6
+
+This branch builds on e6de7339bac41cf23c2c1d02231c240850d2cd5d. The fifth patch is a source adaptation of MiCode policies, not a load of vendor binaries. The exact source URLs and Git blob IDs are in mi6-sources.json. The other six built-in ports, ACK backports and panel limits remain in place.
+
+| Control | Initial state | KG6 behavior |
+| --- | --- | --- |
+| mi_mem_engine | on, idle until a scene arrives | HyperOS scene_tid and sf_pid under /proc/mi_mem_engine. Up to four task identities plus SF, two seconds, order zero only, 25% reduction capped at the zone minimum. |
+| mi_proc_exit | on | Only normal positive-nice exiting threads in an exiting process, at final mmput. Cap at nice zero including the camera. |
+| binder_prio | on | MiCode animation routes on synchronous real-time senders share the existing Metis VIP callback, gates, timeout and restore. No extra real-time policy change. |
+| mi_mempool | off | Optional 8 MiB order-zero pool for eligible foreground and system allocations. Shrinker, high-water refill and KG6 frozen-page handoff. No OOM bypass. |
+| mi_async_reclaim | off | Retry at most 256 pending clean, small file folios after rmap contention, with reference checks and no swap, writeback, private flags or recursion. |
+| powersave | enabled with no limit | One maximum QoS request per affected CPU policy. The vendor percentage chooses a descending frequency-table rank. Boost suspends only this driver's ceilings. |
+
+Read /proc/mi6_status and /sys/module/mi6/parameters for aggregate counters and the first five switches. /sys/powersave contains enable, limit_buf and boost. A limit string consists of pairs such as cpu0 90 cpu4 85 cpu7 100. The lowest requested ceiling in a shared policy wins. The reset keyword removes the ceilings. The device's thermal policy remains authoritative. The counters measure operations, not speedups. Enable experimental paths individually after verifying the running build.
 
 ## Built-in source ports
 
@@ -49,4 +64,4 @@ for test in "$D"/test-*.py; do python3 "$test" "$K" || exit 1; done
 bash "$D/fast-build.sh" "$(dirname "$K")"
 ~~~
 
-Run bash "$D/revert.sh" "$K" on a matching tree to revert all four patches. The kernel image is a build artifact, not a boot partition image. Device validation is separate.
+Run bash "$D/revert.sh" "$K" on a matching tree to revert all five patches. The kernel image is a build artifact, not a boot partition image. Device validation is separate.

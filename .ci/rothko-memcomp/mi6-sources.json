@@ -1,0 +1,62 @@
+{
+  "proc_exit.c": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/56295df675b92553f83bbf333f88b0c6ee8fa7bc/drivers/staging/mi-perf/mi_proc_exit/proc_exit.c",
+    "branch": "bixi-v-oss",
+    "sha256": "b679d39563e3107fda264fce540a648053f4a31db641ca2fd6436d5fcee205dc",
+    "git_blob": "f2ac90d72d0e7eea008a5009fc74945f19c8e22e"
+  },
+  "mi_mempool.c": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/56295df675b92553f83bbf333f88b0c6ee8fa7bc/drivers/staging/mi-perf/mi_mempool/mi_mempool.c",
+    "branch": "bixi-v-oss",
+    "sha256": "87cfa4d86733de551054e459e29c532de5ac11ab6c861099b8171cde71217b6c",
+    "git_blob": "812ff469af89f626d1cd4edad6fa313085b1287d"
+  },
+  "mi_mempool.h": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/56295df675b92553f83bbf333f88b0c6ee8fa7bc/drivers/staging/mi-perf/mi_mempool/mi_mempool.h",
+    "branch": "bixi-v-oss",
+    "sha256": "61ad5401d051fd5f1e5854fc13396489812b5333198aec1ff2fedfa35e70034f",
+    "git_blob": "5aabed5973b49b96f4e83a86b98130eb5bd05584"
+  },
+  "unfairmem.c": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/56295df675b92553f83bbf333f88b0c6ee8fa7bc/drivers/staging/mi_mem_engine/unfairmem.c",
+    "branch": "bixi-v-oss",
+    "sha256": "15fbe1b4907fde3aeafb92fe5ca66ad0ddfeba32f0a66660bb25f738c53acee6",
+    "git_blob": "aa8ecf8e9e141e8b9cbfd73e0acf79f43bbebf53"
+  },
+  "mi_async_reclaim.c": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71/drivers/staging/mi_async_reclaim/mi_async_reclaim.c",
+    "branch": "piano-w-oss",
+    "sha256": "955b05d33d17295b93c93bed102d62e7c83ce1f66fe53b9437f5233a72feaa5f",
+    "git_blob": "6f4729c915fbd48ca67888d76c8f37c89798b6e6"
+  },
+  "binder_prio.c": {
+    "upstream": "https://github.com/MiCode/MTK_kernel_device_modules/blob/aca93549aa3b88cc2f271818ca7c071efc475e5a/drivers/staging/binder_prio/binder_prio.c",
+    "branch": "tanzanite-w-oss",
+    "sha256": "f75f1e1cca434ec5f8bb1837a3740532f1a35044028e982bd13544d057a2ca76",
+    "git_blob": "430af7cd20586b8e15a9847b0e24509e47420420"
+  },
+  "powersave_main.c": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71/drivers/mihw/powersave/powersave_main.c",
+    "branch": "piano-w-oss",
+    "sha256": "349cc52948344d5b7adc0ba05fc44210c5d6073a256aa380320e502d8be5c6eb",
+    "git_blob": "2210dbb0300030344e5a56d5d061ead90dd6b25e"
+  },
+  "soc_policy_control.c": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71/drivers/mihw/powersave/soc_policy_control.c",
+    "branch": "piano-w-oss",
+    "sha256": "549ea5835de3578ee7241e13270a608c63fba819ada514f2039374d16df8f1aa",
+    "git_blob": "c6c0c71013276421f90161c3638893193a05d501"
+  },
+  "powersave.h": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71/drivers/mihw/powersave/powersave.h",
+    "branch": "piano-w-oss",
+    "sha256": "41ccbf94606480d8fe2bb7b927ed8599e9e16be8bfc7b77a7a205db09d3972ee",
+    "git_blob": "f013c4b242b02b411d44054c92a9de82654f7baa"
+  },
+  "Makefile": {
+    "upstream": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71/drivers/mihw/powersave/Makefile",
+    "branch": "piano-w-oss",
+    "sha256": "02e678fe26af0bfabd483c6bb10135ec2bfe42180afb6e9bf0700f928d1d0362",
+    "git_blob": "1c2fb4265503769f36a853fcc40bb48e3bffe7ec"
+  }
+}

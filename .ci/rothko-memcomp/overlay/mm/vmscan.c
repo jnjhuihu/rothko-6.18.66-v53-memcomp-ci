@@ -59,6 +59,7 @@
 #include <linux/random.h>
 #include <linux/mmu_notifier.h>
 #include <linux/memcomp.h>
+#include <linux/rothko_mi6.h>
 #include <linux/parser.h>
 
 #include <asm/tlbflush.h>
@@ -955,7 +956,18 @@ enum folio_references {
 	FOLIOREF_RECLAIM_CLEAN,
 	FOLIOREF_KEEP,
 	FOLIOREF_ACTIVATE,
+#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
+	FOLIOREF_MI_RETRY,
+#endif
 };
+
+#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
+static unsigned int shrink_folio_list(struct list_head *folio_list,
+		struct pglist_data *pgdat, struct scan_control *sc,
+		struct reclaim_stat *stat, bool ignore_references,
+		struct mem_cgroup *memcg);
+#include "mi_async_reclaim.h"
+#endif
 
 static inline bool is_exec_file_folio(const struct folio *folio,
 		const vm_flags_t vm_flags)
@@ -1107,8 +1119,13 @@ static enum folio_references folio_check_references(struct folio *folio,
 	 * 2) Skip the non-shared swapbacked folio mapped solely by
 	 *    the exiting or OOM-reaped process.
 	 */
-	if (referenced_ptes == -1)
+	if (referenced_ptes == -1) {
+#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
+		if (mi_retry_eligible(folio, sc))
+			return FOLIOREF_MI_RETRY;
+#endif
 		return FOLIOREF_KEEP;
+	}
 
 	if (lru_gen_enabled()) {
 #ifdef CONFIG_64BIT
@@ -1733,6 +1750,15 @@ retry:
 		switch (references) {
 		case FOLIOREF_ACTIVATE:
 			goto activate_locked;
+#ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
+		case FOLIOREF_MI_RETRY:
+			stat->nr_ref_keep += nr_pages;
+			trace_android_vh_shrink_folio_lock_owner_clear(folio);
+			folio_unlock(folio);
+			if (mi_retry_enqueue(folio))
+				continue;
+			goto keep;
+#endif
 		case FOLIOREF_KEEP:
 			stat->nr_ref_keep += nr_pages;
 			goto keep_locked;
