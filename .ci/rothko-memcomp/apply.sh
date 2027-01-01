@@ -40,6 +40,7 @@ PLATFORM="$HERE/patches/0014-clannad-platform.patch"
 PLATFORM_FIX="$HERE/patches/0015-task-turbo-waiter-guards.patch"
 OPT="$HERE/patches/0016-kg6-ack-linux-optimizations.patch"
 DEVICE="$HERE/patches/0017-rothko-iorap-touch-trim.patch"
+COLLECT="$HERE/patches/0018-micode-iorap2-collect.patch"
 command -v git >/dev/null 2>&1 || { echo "!! git required for MT6989 patch" >&2; exit 1; }
 
 # --- baseline sanity checks (do not abort on unrelated local commits) ---
@@ -101,6 +102,7 @@ patches=(
 		"$PLATFORM_FIX"
 		"$OPT"
 		"$DEVICE"
+		"$COLLECT"
 	)
 cat "${patches[@]}" | git -C "$K" apply --check
 if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
@@ -145,9 +147,9 @@ while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
 done < <(tail -n +2 "$HERE/bugfix/manifest.tsv")
 
 echo
-cat "$PLATFORM" "$PLATFORM_FIX" "$OPT" "$DEVICE" | git -C "$K" apply
-printf '%s\n' 0017 > "$BK/platform-version"
-echo "Applied CLANNAD 0014 through 0017"
+cat "$PLATFORM" "$PLATFORM_FIX" "$OPT" "$DEVICE" "$COLLECT" | git -C "$K" apply
+printf '%s\n' 0018 > "$BK/platform-version"
+echo "Applied CLANNAD 0014 through 0018"
 echo "Applied memcomp overlay ($FRAGMENT)"
 echo "  + bugfix stage ($bf_count files: USB role/class, FT3683 edge/FOD, THN31 chip name, SOC limit)."
 echo "Originals are in $BK; revert with: bash \"$HERE/revert.sh\" \"$K\""

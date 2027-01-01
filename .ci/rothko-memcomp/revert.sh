@@ -20,6 +20,10 @@ if [ -e "$BK/platform-version" ]; then
 		0017) patches+=("$HERE/patches/0015-task-turbo-waiter-guards.patch"
 		                "$HERE/patches/0016-kg6-ack-linux-optimizations.patch"
 		                "$HERE/patches/0017-rothko-iorap-touch-trim.patch") ;;
+		0018) patches+=("$HERE/patches/0015-task-turbo-waiter-guards.patch"
+		                "$HERE/patches/0016-kg6-ack-linux-optimizations.patch"
+		                "$HERE/patches/0017-rothko-iorap-touch-trim.patch"
+		                "$HERE/patches/0018-micode-iorap2-collect.patch") ;;
 		*) echo "Unknown platform version" >&2; exit 1 ;;
 	esac
 	cat "${patches[@]}" | git -C "$K" apply -R --check

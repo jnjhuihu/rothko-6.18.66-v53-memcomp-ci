@@ -11,13 +11,19 @@
 - 修正主充状态读取的返回值，保留主充和电量计的硬件终止语义。只有电量计为 100%、充电已关闭、系统供电通路和输入正常、保护策略允许，电池状态才将这次主动停充显示为已充满。停用分压充电设备不再覆盖主充在线状态。接近满电时使用剩余容量和满充容量改善整数换算，保持原有报满门槛。
 - 观察真实电池电流、主充 CHG_EN、系统 BUCK_EN、两路泵和温度，输入功率包含系统用电。检查满电重插、低于 100% 后补电以及电脑 USB 连接。遇到 cannot verify charge stop、异常发热或持续向满电电池充电时请拔线并回退。
 
+## 0018 小米 IORap2 冷启动采集
+
+源自 MiCode/MTK_kernel_device_modules 的 tanzanite-w-oss 分支，提交 aca93549aa3b88cc2f271818ca7c071efc475e5a，目录 drivers/misc/xiaomi/iorap2，主要文件为 launch_boost_collect.c 与 mi_lb_def.h。仅移植采集相关逻辑。每个采集上下文登记主线程及最多 4 个同进程线程，按内核 PID 对象判定，重复登记不延长采集窗口。保留本机 6.18 的文件钩子、应用 UID 检查、公开代码路径过滤、两路采集和 V3 及旧版输出。
+
+收到结束请求时立即整理。若服务未发结束或取消请求，2 秒到期后由延迟工作整理，实际执行时间受调度影响。仍在等待的采集可被取消、清空或禁用。热页快照有独立的清理工作。/proc/iorap_node/stats 中 expired 是到期处理总数，应等于 auto_saved、auto_empty 和 auto_failed 之和。pid_limit 表示登记超出名额，stop_mismatch 表示停止或取消请求来自不匹配的进程。uid_mismatch_leader 和 uid_mismatch_thread 区分请求目标。计数均不输出包名。
+
 ## 0016 与 0017
 
 0016 在 0015 上合并写时复制、zsmalloc、PSI、文件缓存、空闲计时、中断入口、文件打开和空闲核选择共八组改动。0017 只适用于 MT6989 的 rothko 机型，精简非本机平台，保留 8250、MT6577、MTU3、联发科 UFS 与 NFC。不可当作通用 GKI 使用。
 
 IORap2 对应用线程与进程组长核对 UID，使用同一进程的稳定引用合并采集。统计中的 tid_starts 和 joined 可检查重复请求。Touch Boost 匹配支持 BTN_TOUCH 的直接触屏，没有用户设置时使用各簇最高频率一半以内的可用档位，单次最长一秒。系统仍可改写档位或关闭开关。touch_devices、input_events、boost_start、qos_errors 分别报告设备数、输入事件数、成功发起请求的次数和请求错误，不代表物理频率。
 
-务必按 0001、0002、0011、0014、0015、0016、0017 顺序使用 apply.sh。覆盖模式用 revert.sh 回退。补丁模式下将同一顺序的全部补丁拼接后交给 git apply -R。platform.sha256 以所有阶段都合入后的文件为准。
+务必按 0001、0002、0011、0014、0015、0016、0017、0018 顺序使用 apply.sh。覆盖模式用 revert.sh 回退。补丁模式下将同一顺序的全部补丁拼接后交给 git apply -R。platform.sha256 以所有阶段都合入后的文件为准。
 
 ## 0015 锁等待队列修复
 

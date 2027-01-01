@@ -1,0 +1,388 @@
+Subject: [PATCH] rothko: port MiCode launch tracking and two-second compiler
+
+Source: MiCode/MTK_kernel_device_modules aca93549aa3b88cc2f271818ca7c071efc475e5a
+drivers/misc/xiaomi/iorap2/launch_boost_collect.c and mi_lb_def.h
+GPL-2.0-only. Preserve KG6 hook signatures, UID checks, file filtering,
+both existing wire formats and hot-page expiration.
+
+diff --git a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
+index 3275bbd565707b62b7df982c15a21471d47d1585..df8050801f794d868bb81f27e875a61fd8c75521 100644
+--- a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
++++ b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
+@@ -8,6 +8,10 @@
+  * MiCode/MTK_kernel_device_modules aca93549aa3b88cc2f271818ca7c071efc475e5a
+  * drivers/misc/xiaomi/iorap2: mi_lb_def.h, launch_boost_{collect,flush,preread}.c,
+  * pte_hot_preread.{c,h}. One device, one capture stream, separate encoders.
++ * Cold launch: port add_pid_to_pids(), is_app_collec_pids(),
++ * mi_lb_pagecache_collect() and mi_lb_do_compile() from MiCode
++ * launch_boost_collect.c (tanzanite-w-oss, blob 3f6c85452d8c).
++ * Use pinned identities, two bounded contexts and the KG6 filemap hooks.
+  * The V3 ordered-range protocol remains a rothko compatibility extension.
+  */
+ #include <linux/bitmap.h>
+@@ -194,7 +198,8 @@ struct iorap2_v3_range {
+ #define IORAP2_EVENTS		2048
+ #define IORAP2_FILE_PAGES	524288U
+ #define IORAP2_RECORD_BYTES	SZ_1M
+-#define IORAP2_SESSION_TTL	(10 * HZ)
++#define MI_LB_COLLECT_TIME	msecs_to_jiffies(2000)
++#define MI_LB_HOT_SWEEP		(10 * HZ)
+ #define IORAP2_SIZE_BYTES	offsetof(struct iorap2_v3_query, file_count)
+ 
+ static_assert(PAGE_SHIFT == IORAP2_V3_PAGE_SHIFT);
+@@ -236,7 +241,10 @@ struct iorap2_event {
+ struct iorap2_capture {
+ 	struct iorap2_key key;
+ 	struct pid *pid;
+-	unsigned long expires, started;
++	/* The validated leader occupies the first of MiCode's five slots. */
++	struct pid *threads[MAX_COLLECT_PIDS - 1];
++	unsigned int nr_threads;
++	unsigned long expires;
+ 	unsigned int nr_files;
+ 	unsigned int nr_events;
+ 	u32 pages_left;
+@@ -262,8 +270,12 @@ struct iorap2_client {
+ 	bool legacy;
+ };
+ 
+-static void iorap2_expire_captures(struct work_struct *work);
+-static DECLARE_DELAYED_WORK(iorap2_expiry, iorap2_expire_captures);
++static void mi_lb_do_compile(struct work_struct *work);
++static DECLARE_DELAYED_WORK(compiler_work, mi_lb_do_compile);
++#ifndef MODULE
++static void mi_lb_sweep_hot(struct work_struct *work);
++static DECLARE_DELAYED_WORK(hot_sweep_work, mi_lb_sweep_hot);
++#endif
+ 
+ static DEFINE_MUTEX(iorap2_ioctl_lock);
+ static DEFINE_SPINLOCK(iorap2_capture_lock);
+@@ -276,6 +288,8 @@ static u64 tid_starts, joined_starts, start_not_found, start_uid_mismatch;
+ static u64 start_invalid, start_busy, start_nomem, start_fault;
+ static u64 size_v3, size_legacy, preread_ok, preread_failed;
+ static u64 pte_failed, pte_missed;
++static u64 auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch;
++static u64 uid_mismatch_leader, uid_mismatch_thread;
+ static u64 iorap2_published;
+ static u64 iorap2_served;
+ static struct proc_dir_entry *iorap2_proc;
+@@ -356,7 +370,34 @@ static bool public_code_path(const char *p)
+ 		str_has_prefix(p, "/vendor/"));
+ }
+ 
+-static void iorap2_touch(struct file *file, u32 first, u32 end)
++/* Both functions run under iorap2_capture_lock or before publication.
++ * Compare struct pid identities so a recycled TID cannot inherit a slot.
++ */
++static bool is_app_collec_pids(const struct iorap2_capture *capture,
++			       struct pid *pid)
++{
++	unsigned int i;
++
++	if (capture->pid == pid)
++		return true;
++	for (i = 0; i < capture->nr_threads; i++)
++		if (capture->threads[i] == pid)
++			return true;
++	return false;
++}
++
++static void add_pid_to_pids(struct iorap2_capture *capture, struct pid *pid)
++{
++	if (is_app_collec_pids(capture, pid))
++		return;
++	if (capture->nr_threads == ARRAY_SIZE(capture->threads)) {
++		pid_limit++;
++		return;
++	}
++	capture->threads[capture->nr_threads++] = get_pid(pid);
++}
++
++static void mi_lb_pagecache_collect(struct file *file, u32 first, u32 end)
+ {
+ 	struct iorap2_capture *capture = NULL;
+ 	struct iorap2_source *src;
+@@ -378,7 +419,8 @@ static void iorap2_touch(struct file *file, u32 first, u32 end)
+ 		capture = iorap2_active[i];
+ 		if (capture && capture->pid == task_tgid(current) &&
+ 		    uid_eq(capture->key.uid, current_uid()) &&
+-		    time_before(jiffies, capture->started + 2 * HZ))
++		    is_app_collec_pids(capture, task_pid(current)) &&
++		    time_before(jiffies, capture->expires))
+ 			break;
+ 	}
+ 	if (i == ARRAY_SIZE(iorap2_active))
+@@ -442,7 +484,7 @@ static void iorap2_read(void *unused, struct file *file, loff_t pos, size_t size
+ 		return;
+ 	bytes = min_t(u64, bytes, file_size);
+ 	end = (u64)pos + min_t(u64, min_t(size_t, size, SZ_1M), bytes - (u64)pos);
+-	iorap2_touch(file, pos >> IORAP2_V3_PAGE_SHIFT,
++	mi_lb_pagecache_collect(file, pos >> IORAP2_V3_PAGE_SHIFT,
+ 		     DIV_ROUND_UP_ULL(end, 1U << IORAP2_V3_PAGE_SHIFT));
+ }
+ 
+@@ -485,6 +527,8 @@ static void iorap2_free_capture(struct iorap2_capture *capture)
+ 		return;
+ 	for (i = 0; i < capture->nr_files; i++)
+ 		fput(capture->files[i].file);
++	for (i = 0; i < capture->nr_threads; i++)
++		put_pid(capture->threads[i]);
+ 	put_pid(capture->pid);
+ 	kvfree(capture);
+ }
+@@ -845,36 +889,21 @@ static int mi_lb_hot_cmd(unsigned int cmd, void __user *arg)
+ 	if (!snapshot || err || r->interrupted || !r->nr_pages)
+ 		mi_discard(slot);
+ 	else
+-		schedule_delayed_work(&iorap2_expiry, IORAP2_SESSION_TTL);
++		schedule_delayed_work(&hot_sweep_work, MI_LB_HOT_SWEEP);
+ 	return err;
+ }
+-#else
+-static bool mi_expire_hot(void) { return false; }
+-static void mi_clear_hot(kuid_t uid, const char *name) {}
+-#endif
+ 
+-static void iorap2_expire_captures(struct work_struct *work)
++/* A pending hot-page sweep must not delay a new two-second compiler. */
++static void mi_lb_sweep_hot(struct work_struct *work)
+ {
+-	unsigned long now, delay = IORAP2_SESSION_TTL;
+-	unsigned int i;
+-
+ 	mutex_lock(&iorap2_ioctl_lock);
+-	now = jiffies;
+-	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
+-		struct iorap2_capture *capture = iorap2_active[i];
+-
+-		if (!capture)
+-			continue;
+-		if (time_after_eq(now, capture->expires)) {
+-			expired++;
+-			iorap2_free_capture(iorap2_detach(i));
+-		} else
+-			delay = min(delay, capture->expires - now);
+-	}
+-	if (mi_expire_hot() || iorap2_nr_active)
+-		schedule_delayed_work(&iorap2_expiry, delay);
++	if (mi_expire_hot())
++		schedule_delayed_work(&hot_sweep_work, MI_LB_HOT_SWEEP);
+ 	mutex_unlock(&iorap2_ioctl_lock);
+ }
++#else
++static void mi_clear_hot(kuid_t uid, const char *name) {}
++#endif
+ 
+ static struct iorap2_record *iorap2_find_record(kuid_t uid, const char *package)
+ {
+@@ -1270,10 +1299,10 @@ static int iorap2_compile(struct iorap2_capture *capture)
+ 
+ /*
+  * HyperOS may name a render thread. Resolve it to the process identity
+- * used by iorap2_touch(), pinning the TGID under RCU. Do not accept a
++ * used by mi_lb_pagecache_collect(), pinning IDs under RCU. Reject a
+  * different UID or a recycled numeric PID as the owner of a capture.
+  */
+-static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, bool start)
++static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, struct pid **thread)
+ {
+ 	struct task_struct *task;
+ 	struct pid *group = NULL;
+@@ -1283,19 +1312,77 @@ static struct pid *iorap2_owner_tgid(u32 nr, kuid_t uid, bool start)
+ 	rcu_read_lock();
+ 	task = pid_task(find_vpid(nr), PIDTYPE_PID);
+ 	if (!task || !pid_alive(task)) {
+-		if (start)
++		if (thread)
+ 			start_not_found++;
+ 	} else if (!uid_eq(task_uid(task), uid) ||
+ 		   !uid_eq(task_uid(task->group_leader), uid)) {
+-		if (start)
++		if (thread) {
+ 			start_uid_mismatch++;
++			if (task == task->group_leader)
++				uid_mismatch_leader++;
++			else
++				uid_mismatch_thread++;
++		}
+ 	} else {
+ 		group = get_pid(task_tgid(task));
++		if (thread)
++			*thread = get_pid(task_pid(task));
+ 	}
+ 	rcu_read_unlock();
+ 	return group;
+ }
+ 
++/* MiCode's compiler_work wakes the compiler at two seconds even when
++ * userspace sends neither FINISH nor ABORT. Run the compiler directly in
++ * process context. Detach under the hook lock before walking any files.
++ * The ioctl mutex serializes FINISH, ABORT, CLEAR and both worker slots.
++ */
++static void mi_lb_compiler_do_work(unsigned int slot)
++{
++	struct iorap2_capture *capture = iorap2_detach(slot);
++	int ret;
++
++	if (!capture)
++		return;
++	expired++;
++	ret = iorap2_compile(capture);
++	if (!ret)
++		auto_saved++;
++	else if (ret == -ENOENT)
++		auto_empty++;
++	else
++		auto_failed++;
++	iorap2_free_capture(capture);
++}
++
++static void mi_lb_do_compile(struct work_struct *work)
++{
++	unsigned long next = 0, now;
++	unsigned int i;
++	bool pending = false;
++
++	mutex_lock(&iorap2_ioctl_lock);
++	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
++		struct iorap2_capture *capture = iorap2_active[i];
++
++		if (!capture)
++			continue;
++		if (time_after_eq(jiffies, capture->expires)) {
++			mi_lb_compiler_do_work(i);
++			continue;
++		}
++		if (!pending || time_before(capture->expires, next))
++			next = capture->expires;
++		pending = true;
++	}
++	if (pending) {
++		now = jiffies;
++		schedule_delayed_work(&compiler_work,
++				      time_before(now, next) ? next - now : 0);
++	}
++	mutex_unlock(&iorap2_ioctl_lock);
++}
++
+ static int iorap2_control(unsigned int cmd, void __user *arg)
+ {
+ 	struct iorap2_v3_collect request;
+@@ -1303,7 +1390,7 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 	struct iorap2_record *record;
+ 	unsigned int i, free_slot = IORAP2_SESSIONS;
+ 	unsigned long flags;
+-	struct pid *pid;
++	struct pid *pid, *thread = NULL;
+ 	kuid_t uid;
+ 	u32 nr;
+ 	int ret;
+@@ -1318,9 +1405,12 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 	nr = le32_to_cpu(request.pid);
+ 	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
+ 		capture = iorap2_active[i];
+-		if (capture && time_after_eq(jiffies, capture->expires)) {
+-			expired++;
+-			iorap2_free_capture(iorap2_detach(i));
++		/* A new START can beat the worker. Do not overwrite a due record.
++		 * A pending ABORT or CLEAR still discards the matching capture.
++		 */
++		if (capture && cmd == IORAP2_V3_START &&
++		    time_after_eq(jiffies, capture->expires)) {
++			mi_lb_compiler_do_work(i);
+ 			capture = NULL;
+ 		}
+ 		if (!capture) {
+@@ -1336,11 +1426,13 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 		if ((cmd == IORAP2_V3_FINISH || cmd == IORAP2_V3_CANCEL) && nr) {
+ 			bool same;
+ 
+-			pid = iorap2_owner_tgid(nr, uid, false);
++			pid = iorap2_owner_tgid(nr, uid, NULL);
+ 			same = pid && pid == capture->pid;
+ 			put_pid(pid);
+-			if (!same)
++			if (!same) {
++				stop_mismatch++;
+ 				return 0;
++			}
+ 		}
+ 		capture = iorap2_detach(i);
+ 		if (cmd == IORAP2_V3_FINISH) {
+@@ -1363,14 +1455,22 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 		return -EBUSY;
+ 	if (!nr || nr > INT_MAX)
+ 		return -EINVAL;
+-	pid = iorap2_owner_tgid(nr, uid, true);
++	pid = iorap2_owner_tgid(nr, uid, &thread);
+ 	if (!pid)
+ 		return -ESRCH;
+ 	/* Repeated starts from threads in the same launch must not erase
+ 	 * the events already saved by the leader or extend its time limit.
+ 	 */
+ 	old = iorap2_active[free_slot];
+-	if (old && old->pid == pid && time_before(jiffies, old->started + 2 * HZ)) {
++	if (old && time_after_eq(jiffies, old->expires)) {
++		mi_lb_compiler_do_work(free_slot);
++		old = NULL;
++	}
++	if (old && old->pid == pid) {
++		spin_lock_irqsave(&iorap2_capture_lock, flags);
++		add_pid_to_pids(old, thread);
++		spin_unlock_irqrestore(&iorap2_capture_lock, flags);
++		put_pid(thread);
+ 		joined_starts++;
+ 		if (pid_vnr(pid) != nr)
+ 			tid_starts++;
+@@ -1379,13 +1479,15 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 	}
+ 	capture = kvzalloc(sizeof(*capture), GFP_KERNEL);
+ 	if (!capture) {
++		put_pid(thread);
+ 		put_pid(pid);
+ 		return -ENOMEM;
+ 	}
+ 	capture->pid = pid;
++	add_pid_to_pids(capture, thread);
++	put_pid(thread);
+ 	capture->pages_left = SZ_16M / PAGE_SIZE;
+-	capture->started = jiffies;
+-	capture->expires = capture->started + IORAP2_SESSION_TTL;
++	capture->expires = jiffies + MI_LB_COLLECT_TIME;
+ 	capture->key.uid = uid;
+ 	strscpy(capture->key.package, request.package, sizeof(capture->key.package));
+ 	spin_lock_irqsave(&iorap2_capture_lock, flags);
+@@ -1394,8 +1496,8 @@ static int iorap2_control(unsigned int cmd, void __user *arg)
+ 	if (!old)
+ 		WRITE_ONCE(iorap2_nr_active, iorap2_nr_active + 1);
+ 	spin_unlock_irqrestore(&iorap2_capture_lock, flags);
+-	if (!old && iorap2_nr_active == 1)
+-		schedule_delayed_work(&iorap2_expiry, IORAP2_SESSION_TTL);
++	/* A pending earlier deadline is preserved by schedule_delayed_work. */
++	schedule_delayed_work(&compiler_work, MI_LB_COLLECT_TIME);
+ 	iorap2_free_capture(old);
+ 	if (pid_vnr(pid) != nr)
+ 		tid_starts++;
+@@ -1621,6 +1723,10 @@ static int stats_show(struct seq_file *m, void *unused)
+ 	seq_printf(m, "tid_starts=%llu joined=%llu not_found=%llu uid_mismatch=%llu invalid=%llu busy=%llu nomem=%llu fault=%llu\n",
+ 		   tid_starts, joined_starts, start_not_found, start_uid_mismatch,
+ 		   start_invalid, start_busy, start_nomem, start_fault);
++	seq_printf(m, "auto_saved=%llu auto_empty=%llu auto_failed=%llu pid_limit=%llu stop_mismatch=%llu\n",
++		   auto_saved, auto_empty, auto_failed, pid_limit, stop_mismatch);
++	seq_printf(m, "uid_mismatch_leader=%llu uid_mismatch_thread=%llu\n",
++		   uid_mismatch_leader, uid_mismatch_thread);
+ 	seq_printf(m, "v3_sizes=%llu legacy_sizes=%llu preread_ok=%llu preread_failed=%llu pte_failed=%llu pte_missed=%llu\n",
+ 		   size_v3, size_legacy, preread_ok, preread_failed, pte_failed, pte_missed);
+ 	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
+@@ -1696,7 +1802,10 @@ static void __exit iorap2_exit(void)
+ 	unregister_trace_android_vh_filemap_map_pages(iorap2_map, NULL);
+ 	unregister_trace_android_vh_filemap_read(iorap2_read, NULL);
+ 	tracepoint_synchronize_unregister();
+-	cancel_delayed_work_sync(&iorap2_expiry);
++	cancel_delayed_work_sync(&compiler_work);
++#ifndef MODULE
++	cancel_delayed_work_sync(&hot_sweep_work);
++#endif
+ 	drop_all();
+ }
+ 
