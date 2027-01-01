@@ -86,7 +86,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rothko-clannad-lz4kds-${{ github.ref }}
+  group: rothko-clannad-micode-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -393,7 +393,7 @@ jobs:
           sha256sum Image.lz4
           lz4 -dc Image.lz4 | cmp - Image
           grep -aFq 'Linux version 6.18.70-CLANNAD-20270101 ' Image
-          for option in ROTHKO_DYNAMIC_READAHEAD MI_RMAP_EFFICIENCY ROTHKO_MI_WMARK ROTHKO_KSHRINK_SLABD ROTHKO_MI_RECLAIM MEMCOMP CRYPTO_LZ4KD CRYPTO_ZSTD SWAP ZSMALLOC ARM64_4K_PAGES KSU ROTHKO_TOUCH_BOOST ROTHKO_TASK_TURBO ROTHKO_IORAP ROTHKO_METIS MTK_FPSGO_V3 TOUCHSCREEN_FT3683_ROTHKO XIAOMI_TOUCH_COMMON_ROTHKO ROTHKO_THN31_NFC ROTHKO_SC858X; do
+          for option in ROTHKO_DYNAMIC_READAHEAD MI_RMAP_EFFICIENCY ROTHKO_MI_WMARK KSHRINK_SLABD ROTHKO_MI_RECLAIM MEMCOMP CRYPTO_LZ4KD CRYPTO_ZSTD SWAP ZSMALLOC ARM64_4K_PAGES KSU ROTHKO_TOUCH_BOOST ROTHKO_TASK_TURBO MI_IORAP ROTHKO_METIS MTK_FPSGO_V3 TOUCHSCREEN_FT3683_ROTHKO XIAOMI_TOUCH_COMMON_ROTHKO ROTHKO_THN31_NFC ROTHKO_SC858X; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
           grep -Fx '# CONFIG_ZRAM is not set' config.effective
@@ -404,13 +404,13 @@ jobs:
           fi
           grep -aFq 'aliases=%lld deltas=%lld errors=%lld' Image
           grep -aFq 'lz4kd-scomp' Image
-          for mark in 'read_cuts=' 'mi_mapcount_thres' 'extra_free_kbytes' 'slab_async_mode' 'mi_lb_pte snapshots=' 'fg_file_scan_threshold:'; do
+          for mark in 'read_cuts=' 'mi_mapcount_thres' 'extra_free_kbytes' 'kshrink_slabd' 'iorap_dev' 'lb:g_manager' 'hot_collect' 'fg_file_scan_threshold:'; do
             grep -aFq "$mark" Image || { echo "Missing built-in marker $mark"; exit 1; }
           done
           grep -aFq 'hw_done=%d hw_status=%d full_online=%d' Image
           grep -aFq 'irq_affinity_fail=%lld input_events=%lld fpsgo_cb=%lld' Image
           printf '6.18.70-CLANNAD-20270101 / GKI / WOA KG6\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'woa=639b72a303c2\nmemcomp_default=lz4kds\ntouch_boost=woa\niorap=lb_v3\nports=dynamic_readahead,mi_rmap_efficiency,mi_wmark,kshrink_slabd,lb,mi_reclaim\nack=01-06\nscheduler=woa_with_waiter_fix\ndevice_fixes=on\n' >> build-info.txt
+          printf 'woa=639b72a303c2\nmemcomp_default=lz4kds\ntouch_boost=woa\niorap=MiCode_tanzanite_iorap2\nports=dynamic_readahead,mi_rmap_efficiency,mi_wmark,kshrink_slabd,iorap2,mi_reclaim\nack=01-06\nscheduler=woa_with_waiter_fix\ndevice_fixes=on\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt config.effective ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS

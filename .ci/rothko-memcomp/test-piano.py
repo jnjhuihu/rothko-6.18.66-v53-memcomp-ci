@@ -175,12 +175,7 @@ struct readahead_control {struct address_space *mapping;};
 struct file_ra_state;
 """
 body+=part(vm,"static unsigned int mi_rmap_threshold","#endif")
-node=fn(vm,"lru_gen_shrink_node")
-assert node.index("shrink_root_memcg_slab(") < node.index("shrink_many(")
-assert vm.count("rothko_shrink_group_slab(sc,")==1
-assert "rothko_shrink_group_slab(sc," in fn(vm,"shrink_one")
-body+=part(vm,"#define ROTHKO_SLAB_SLOW_NS","static ssize_t slab_async_mode_show")
-body+=fn(vm,"mi_mapcount_thres_store")+fn(vm,"slab_async_mode_store")
+body+=fn(vm,"mi_mapcount_thres_store")
 body+=part(pa,"static unsigned int mi_extra_kb;","#endif")
 body+=fn(pa,"extra_free_kbytes_store")
 body+=part(ra,"#define FA_UID_BASE","static bool pressure_background")
@@ -207,7 +202,7 @@ int main(void){
  }
 
  printf("PASS readahead %lu file windows, %lu mmap windows\n",n,m);
- assert(enable && !ra_close_large_folio_enable && !ra_ready && !mi_extra_kb && mi_rmap_threshold==32 && rothko_slab_mode==1);
+ assert(enable && !ra_close_large_folio_enable && !ra_ready && !mi_extra_kb && mi_rmap_threshold==32);
  assert(fa_set("9999",NULL)==-EINVAL && fa_set("10512",NULL)==-ENOSPC);
  assert(!fa_set("10000",NULL) && !fa_set("10511",NULL));
  ra_ready=true;
@@ -276,130 +271,7 @@ int main(void){
    }
    assert(ret==want);assert(ret==FOLIOREF_RECLAIM || c==0);count++;
  }
- unsigned tries=0;
- for(int k=0;k<65536;k++){
-  struct mem_cgroup cg={k&1,k&2,k&4,k&8,0};current->mm=1;current->flags=k>>4&15;
-  struct scan_control sc={.nr_to_reclaim=16,.nr_reclaimed=k&256?15:16,.order=k&512,.priority=k&1024?5:6,
-  .memcg_low_reclaim=k&2048,.memcg_full_walk=k&4096,.compaction_ready=k&8192,.file_is_tiny=k&16384,.gfp_mask=k&32768?7:3};
-
-  bool allowed=k==0 || (cg.root && !(k&~13));
-  assert((rothko_slab_direct(&sc)&&rothko_slab_tail(&sc,&cg))==allowed);tries++;
- }
- for(int k=0;k<768;k++){
-   struct mem_cgroup cg={.offline=k&1};struct scan_control sc={.priority=10,.gfp_mask=3};
-   rothko_slab_wq=(k&2)?(void*)&sc:NULL;lockok=!!(k&4);canqueue=!!(k&8);rothko_slab_busy=!!(k&16);
-   rothko_slab_hot_until=(k&32)?101:100;rothko_slab_mode=(k/64)%3;
-   bool want=(k&31)==14 && (rothko_slab_mode==2||(rothko_slab_mode==1&&(k&32)));
-   bool ok=rothko_slab_submit(&sc,1,&cg,100);assert(want==ok && cg.refs==ok);
-   if(ok){assert(rothko_slab_busy&&rothko_slab_hot_until==0);mem_cgroup_put(&cg);}
-   assert(!cg.refs);
- }
-
- printf("PASS RMAP %u decisions and 4096 eligibility cases, priorities 0-12 and 64/1024 budget, slab %u filters and 768 submissions\n",count,tries);
- struct workqueue_struct wq;
- rothko_slab_wq=&wq;lockok=canqueue=true;rothko_slab_busy=false;
- current->mm=1;current->flags=0;
- assert(slab_async_mode_store(NULL,NULL,"3",1)<0);
- for(int k=0;k<16;k++){
-   struct mem_cgroup cg={0};
-   struct scan_control sc={.nr_to_reclaim=16,.nr_reclaimed=16,.priority=10,.gfp_mask=3};
-   assert(slab_async_mode_store(NULL,NULL,"0",1)==1);
-   int before=shrinks;rothko_shrink_group_slab(&sc,1,&cg);
-   assert(shrinks==before+1 && !cg.refs && !rothko_slab_busy);
-   assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
-   rothko_shrink_group_slab(&sc,1,&cg);
-   assert(shrinks==before+2 && !cg.refs && !rothko_slab_busy);
-   rothko_shrink_group_slab(&sc,1,&cg);
-   assert(shrinks==before+2 && cg.refs==1 && rothko_slab_busy);
-   online=!(k&1);cg.low=k&2;cg.min=k&4;cg.offline=k&8;
-   rothko_slab_worker(NULL);
-   assert(!cg.refs && !rothko_slab_busy && !rs_active && !acquired && !saved);
-   assert(shrinks==before+2+(k==0));
- }
- puts("PASS slab mode transitions, worker completion and reference release");
- online=1;
- for(int t=0;t<7;t++){
-   struct mem_cgroup cg={0};
-   struct scan_control sc={.nr_to_reclaim=32,.nr_reclaimed=31,.priority=10,.gfp_mask=3};
-   assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
-   u64 armed=rothko_slab_armed,cold=rothko_slab_cold;
-   step_ns=t==1?999999:1000000;
-   cg.root=t==2;sc.order=t==3;
-   int before=shrinks;
-   rothko_shrink_group_slab(&sc,1,&cg);
-   assert(shrinks==before+1 && !cg.refs && !rothko_slab_busy);
-   bool arm=t==0||t>=4;
-   assert(rothko_slab_armed==armed+arm);
-   if(t==4)ticks+=ROTHKO_SLAB_HOT_NS;
-   if(t==5)assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
-   if(t==6)canqueue=false;
-   sc.order=0;cg.root=0;sc.nr_reclaimed=32;step_ns=500;
-   rothko_shrink_group_slab(&sc,1,&cg);
-   assert(rothko_slab_busy==(t==0) && cg.refs==(t==0));
-   assert(rothko_slab_cold==cold+(t!=0&&t!=6));
-   if(!t){
-     rothko_slab_worker(NULL);
-     assert(!cg.refs && !rothko_slab_busy);
-     rothko_shrink_group_slab(&sc,1,&cg);
-     assert(!cg.refs && !rothko_slab_busy && shrinks==before+3);
-   }else assert(shrinks==before+2 && !cg.refs);
-   canqueue=true;
- }
- puts("PASS slab pre-target detection, 1 ms boundary, single-use, expiry, reset and inline fallback");
- struct mem_cgroup root={.root=1};
- struct scan_control s={.nr_to_reclaim=32,.nr_reclaimed=31,.priority=6,.gfp_mask=3};
- struct reclaim_state caller={0};
- current->reclaim_state=&caller;
- ticks=100;step_ns=100;
- assert(slab_async_mode_store(NULL,NULL,"1",1)==1);
- int baseline=shrinks;
- rothko_shrink_group_slab(&s,1,&root);
- assert(!root.refs && shrinks==baseline+1);
- caller.reclaimed=1;
- rothko_shrink_group_slab(&s,1,&root);
- assert(rothko_slab_busy && root.refs==1 && shrinks==baseline+1);
- assert(s.nr_reclaimed==31 && caller.reclaimed==1);
- u64 next=rothko_root_next;
- assert(next==ticks+ROTHKO_ROOT_GAP_NS);
- rothko_slab_worker(NULL);
- assert(rothko_slab_root_done==1 && !root.refs && !rothko_slab_busy);
- assert(!acquired && !saved && !rs_active && caller.reclaimed==1);
- ticks=next-step_ns-1;
- rothko_shrink_group_slab(&s,1,&root);
- assert(rothko_slab_root_limited==1 && shrinks==baseline+3 && !root.refs);
- ticks=next-step_ns;
- rothko_shrink_group_slab(&s,1,&root);
- assert(rothko_slab_busy && root.refs==1 && rothko_slab_root_queued==2);
- rothko_slab_worker(NULL);
- assert(rothko_slab_root_done==2 && shrinks==baseline+4);
- assert(slab_async_mode_store(NULL,NULL,"2",1)==1);
- current->reclaim_state=NULL;s.nr_reclaimed=32;
- for(int i=0;i<4096;i++){
-   bool send=(i&255)==0;
-   online=1;mem_disabled=!!(i&1);canqueue=!(i&2);lockok=!(i&4);
-   s.priority=i&8?5:6;s.nr_reclaimed=i&16?31:32;
-   s.proactive=i&32;s.hibernation_mode=i&64;s.target_mem_cgroup=i&128;
-   int before=shrinks;
-   u64 done=rothko_slab_root_done, skipped=rothko_slab_skipped;
-   rothko_shrink_group_slab(&s,1,&root);
-   assert(root.refs==send && rothko_slab_busy==send);
-   assert(shrinks==before+!send);
-   if(send){
-     rothko_shrink_group_slab(&s,1,&root);
-     assert(shrinks==before+1 && root.refs==1);
-     online=!(i&256);root.offline=i&512;mem_disabled=!!(i&1024);
-     if(i&2048)assert(slab_async_mode_store(NULL,NULL,"0",1)==1);
-     bool ran=online && !root.offline && !mem_disabled;
-     rothko_slab_worker(NULL);
-     assert(shrinks==before+1+ran && rothko_slab_root_done==done+ran);
-     assert(rothko_slab_skipped==skipped+!ran && !root.refs && !rothko_slab_busy);
-     root.offline=0;
-     assert(slab_async_mode_store(NULL,NULL,"2",1)==1);
-   }
- }
- puts("PASS repeat root: direct target, pending page credit without double count, 1 second boundary, 4096 worker, pressure and fallback cases");
- assert(!rothko_slab_busy && !root.refs && !acquired && !saved && !rs_active);
-
+ printf("PASS RMAP %u decisions and 4096 eligibility cases, priorities 0-12 and 64/1024 budget\n",count);
  return 0;
 }
 """

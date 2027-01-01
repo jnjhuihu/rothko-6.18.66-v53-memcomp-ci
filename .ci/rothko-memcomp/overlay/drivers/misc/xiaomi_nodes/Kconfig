@@ -17,13 +17,13 @@ config ROTHKO_METIS
 	  for Xiaomi TurboSched / NativeTurboSchedManagerJni without invasive
 	  scheduler vendor hooks.
 
-config ROTHKO_IORAP
-	bool "Xiaomi Launch Boost (/dev/iorap_dev) recorder and preread"
-	depends on ANDROID_VENDOR_HOOKS && PROC_FS && ARM64_4K_PAGES
-	default y
-	help
-	  Provides /dev/iorap_dev matching the ioctl ABI expected by Xiaomi
-	  launch-boost iorapd (LbReadaheadV2 / LbReadaheadV3).
+if ANDROID_VENDOR_HOOKS && PROC_FS && ARM64_4K_PAGES && SWAP
+source "drivers/misc/xiaomi_nodes/iorap2/Kconfig"
+endif
+
+if ANDROID_VENDOR_HOOKS && CPU_FREQ && MEMCG
+source "drivers/misc/xiaomi_nodes/kshrink_slabd/Kconfig"
+endif
 
 config ROTHKO_XIAOMI_PROC_NODES
 	tristate "Xiaomi HyperOS write-only /proc compatibility nodes"

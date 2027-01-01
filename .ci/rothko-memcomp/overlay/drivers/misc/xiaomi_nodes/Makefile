@@ -4,8 +4,8 @@
 obj-$(CONFIG_ROTHKO_METIS)	+= metis.o
 metis-y				:= xiaomi_metis.o
 
-obj-$(CONFIG_ROTHKO_IORAP)	+= lb.o
-lb-y				:= xiaomi_iorap.o
+obj-$(CONFIG_MI_IORAP)		+= iorap2/
+obj-$(CONFIG_KSHRINK_SLABD)	+= kshrink_slabd/
 
 obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
 					   rothko_simtray.o \

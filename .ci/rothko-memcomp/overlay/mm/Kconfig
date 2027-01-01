@@ -196,15 +196,6 @@ config ROTHKO_MI_WMARK
 	  Expose a bounded extra_free_kbytes control. The initial value
 	  is zero. Existing min_free_kbytes and scale settings are kept.
 
-config ROTHKO_KSHRINK_SLABD
-	bool "Rothko limited asynchronous slab reclaim"
-	depends on ARM64 && MEMCG && LRU_GEN && SYSFS
-	help
-	  Keep the initial root scan synchronous. After global direct
-	  reclaim meets its target, allow one outstanding group scan.
-	  Rate-limit repeat root scans and use a slow-scan hint for other
-	  groups. Write zero to slab_async_mode for synchronous reclaim.
-
 config ROTHKO_MI_RECLAIM
 	bool "Rothko on-demand reclaim and foreground file-first hint"
 	depends on ARM64 && MEMCG && SWAP && SYSFS && CPUSETS
