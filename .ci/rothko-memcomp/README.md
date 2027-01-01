@@ -73,3 +73,15 @@ bash apply-and-build.sh /path/to/ws
 - 参考 [dynamic_readahead](https://github.com/klarnet2009/dada-closed-modules/tree/3c6328d3485aa7a630fe39af99f5a7d3e6e4f58e/ported/dynamic_readahead)。空闲页低于高水位时，普通 background cpuset 线程减少文件预读及 mmap 读入窗口。保留实际请求长度，三种预读限制不会在同一稳定窗口上叠加减半。/sys/module/dynamic_readahead/parameters/ 下 enable 和 ra_close_large_folio_enable 默认开启，stats 记录次数。fault_around 用于单独排除主用户 UID 10000 至 10511，写 0 清空。不自动排除系统进程。IORap2 默认按时间顺序记录 V3 范围，保留旧接口。
 - 参考 [MiCode 内存监控](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/9e766bdbc268e14a80c875f3c492632e19ec395b/drivers/xiaomi/mi_kernel_monitor/mm/mem.c)。/proc/mi_kernel/trace_mem/lat_info 按本机 METIS VIP、实时与其他线程分别统计直接回收、慢速分配和交换读写提交耗时。分界为 1、8、15 和 30 ms。均值按全部样本计算。锁竞争漏记计入 dropped_cnt。enable 控制开关，向 reset 写 1 清零。异步提交耗时不包括设备后续处理。没有添加迁移探针、堆栈跟踪或 CMA 统计。
 - [menu 短等待优化](https://github.com/whitewhale0612/android_kernel_common_oneplus_sm8750-C16/commit/7acde489a4a720eabce912e25c83e078642e1384)在 tick 已停且定时器不超过两个节拍时保留短期预测。只在 menu 为当前 governor 时起效。较浅的休眠可能增加待机能耗。请核对实机功耗、启动用时、交换错误计数和系统服务兼容性。
+
+
+
+## MGLRU 直接回收中的 slab 耗时与异步处理
+
+参考 Pzqqt 的 [Melt v5.3 kshrink_slabd](https://github.com/Pzqqt/android_kernel_xiaomi_marble/blob/82fe665b8ee13941621f03f10cc614d5d2032b35/drivers/staging/kshrink_slabd/kshrink_slabd.c)，按 6.18 的内存组和回收计账方式重新实现。只允许用户线程在全局直接回收已经达到页数目标后，把最后阶段的非根内存组 slab 扫描交给独立的有序工作队列。根扫描始终同步。跳过高阶分配、受限的文件系统或 I/O 上下文、主动回收、后台回收、受保护内存组及优先级低于 DEF_PRIORITY - 2 的加压扫描。排队不等待，不另行分配请求，最多一个任务在途，繁忙或入队失败立即同步执行。队列持有内存组引用，执行前复查在线和保护状态。后台释放的页数不计入原线程的回收进度。
+
+在 /sys/kernel/mm/lru_gen/ 下读取 slab_async_mode 和 slab_async_stats。模式 0 仅测量，模式 1 默认启用自适应处理，一次符合条件的同步末段扫描耗时达到 1 毫秒，可在随后 1 秒内允许一次符合条件的异步请求。模式 2 用于对照试验，放宽耗时条件，保留所有其他限制。切换模式清除慢扫描触发记录，已入队的任务正常完成。工作队列初始化失败时只保留测量。只有具备系统写入权限的用户才能切换模式。
+
+统计值自启动起累计，以同一模式下前后差值比较。ready 表示队列可用，inflight 表示有任务在途。root 统计 MGLRU 节点入口的同步根扫描，group 统计 shrink_one 里的同步扫描，tail 是其中满足额外限制的子集。slow 计数门槛为 1 毫秒。eligible 为允许评估异步的次数，queued 为成功入队次数，fallback 为资源或排队受限时的同步回退，skipped 为执行前条件失效，done 为后台执行次数。wait_ns 为排队等待总时间，work_ns 为后台执行总时间，pages 为后台 reclaim_state 记录的页数。各字段独立采样，读取时可能有短暂偏差。没有任务在途且计数稳定时应有 eligible = tail_calls + queued 和 queued = done + skipped。tail_ns 包含于 group_ns。所有时间都是墙钟耗时，可能包含抢占，不能直接当作省下的时间。
+
+对照时固定内存模块和应用切换顺序，重点比较 direct_reclaim_stats、reclaim_window_stats、PSI、应用重载、长帧和温升。如果 eligible、tail_slow 或 queued 没有增长，不应认定异步路径带来了加速。未验证本机收益时请以原镜像作为回退基线。

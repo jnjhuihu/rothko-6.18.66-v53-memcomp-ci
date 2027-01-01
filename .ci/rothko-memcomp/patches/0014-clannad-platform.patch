@@ -35,6 +35,54 @@ index d50fb883f75ca6fc4fec0ef5f5422f4b7925e9db..5e371771ee0719b4266b058321e2a5c0
  			predicted_ns = data->next_timer_ns;
  	} else {
  		/*
+diff --git a/drivers/dma-buf/sw_sync.c b/drivers/dma-buf/sw_sync.c
+index 3c20f1d31cf542ffba31d8808d933f9aeb0cf249..1282e40d458cb1850f97ae0f102f47a6b9dccc9e 100644
+--- a/drivers/dma-buf/sw_sync.c
++++ b/drivers/dma-buf/sw_sync.c
+@@ -6,6 +6,8 @@
+  */
+ 
+ #include <linux/file.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
+ #include <linux/fs.h>
+ #include <linux/uaccess.h>
+ #include <linux/slab.h>
+@@ -479,3 +481,34 @@ const struct file_operations sw_sync_debugfs_fops = {
+ 	.unlocked_ioctl = sw_sync_ioctl,
+ 	.compat_ioctl	= compat_ptr_ioctl,
+ };
++
++#ifdef CONFIG_ROTHKO_XIAOMI_NODES
++/* Same timeline per open, limit the extra device to the two Xiaomi commands. */
++static long mi_sw_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	if (cmd != SW_SYNC_IOC_CREATE_FENCE && cmd != SW_SYNC_IOC_INC)
++		return -ENOTTY;
++	return sw_sync_ioctl(file, cmd, arg);
++}
++
++static const struct file_operations mi_sw_fops = {
++	.owner = THIS_MODULE,
++	.open = sw_sync_debugfs_open,
++	.release = sw_sync_debugfs_release,
++	.unlocked_ioctl = mi_sw_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++static struct miscdevice mi_sw_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "mi_sw_sync",
++	.fops = &mi_sw_fops,
++	.mode = 0600,
++};
++
++static int __init mi_sw_init(void)
++{
++	return misc_register(&mi_sw_dev);
++}
++device_initcall(mi_sw_init);
++#endif
 diff --git a/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h b/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
 index eac9caf2af041c66a96be5cf576e441fb9396eca..58b8ef8c5693146b24c7f2bad55ec56c56c2c83c 100644
 --- a/drivers/gpu/drm/mediatek/mt6989/n12/n12_42-stock-core.h
@@ -227,13 +275,32 @@ index d835cf27b71bf71537bbc93b13efdafe71a217fc..df3e8f3aabd58dbcebc95100b34d8f8b
  	return false;
  }
 diff --git a/drivers/misc/xiaomi_nodes/Kconfig b/drivers/misc/xiaomi_nodes/Kconfig
-index 6354a6dc60356d3c58d4c3ec447172ef09cbb187..7145fc8b76bf9a18a139f3dd4b5e8eadf822628e 100644
+index 6354a6dc60356d3c58d4c3ec447172ef09cbb187..fc6b621ad96f347d344657f022ccbabd922cbd66 100644
 --- a/drivers/misc/xiaomi_nodes/Kconfig
 +++ b/drivers/misc/xiaomi_nodes/Kconfig
-@@ -36,4 +36,27 @@ config ROTHKO_XIAOMI_PROC_NODES
- 	  repeated ENOENT stack traces without changing scheduler or boost
- 	  behaviour.
+@@ -22,18 +22,38 @@ config ROTHKO_IORAP
+ 	default y
+ 	help
+ 	  Provides /dev/iorap_dev matching the ioctl ABI expected by Xiaomi
+-	  launch-boost iorapd (LbReadaheadV2 / LbReadaheadV3).
++	  launch-boost iorapd (MiCode and V3). Built-in mode adds hot-page replay.
  
+ config ROTHKO_XIAOMI_PROC_NODES
+-	tristate "Xiaomi HyperOS write-only /proc compatibility nodes"
++	tristate "Xiaomi HyperOS scene allocation hints and proc nodes"
+ 	depends on PROC_FS
+ 	default y
+ 	help
+-	  Provides /proc/mi_mem_engine/scene_tid and
+-	  /proc/touch_boost/force_stop_boost as write-sink nodes for HyperOS
+-	  system_server and libPowerHal.  There is no in-kernel consumer for
+-	  these nodes on rothko 6.18; accepting and discarding the writes stops
+-	  repeated ENOENT stack traces without changing scheduler or boost
+-	  behaviour.
++	  Apply short-lived, PID-reuse-safe scene hints to order-0
++	  allocations. The minimum zone watermark is never reduced.
++	  Provide the legacy touch hook only without the native driver.
++
 +config ROTHKO_OS4_RTG
 +	bool "Xiaomi related thread group hints for the fair scheduler"
 +	depends on SMP && ANDROID_VENDOR_HOOKS && TRACEPOINTS
@@ -256,13 +323,13 @@ index 6354a6dc60356d3c58d4c3ec447172ef09cbb187..7145fc8b76bf9a18a139f3dd4b5e8ead
 +	help
 +	  Report allocator, reclaim and swap latency by priority through
 +	  /proc/mi_kernel/trace_mem. This is a subset of mi_kernel_monitor.
-+
+ 
  endif # ROTHKO_XIAOMI_NODES
 diff --git a/drivers/misc/xiaomi_nodes/Makefile b/drivers/misc/xiaomi_nodes/Makefile
-index 6d551e8642d6d3b8c212bb9bead9439d7fffe54a..3950c1065e9591390f704c0f6e3e6a2808cdfb97 100644
+index 6d551e8642d6d3b8c212bb9bead9439d7fffe54a..29148763baee678ca2a4dbfb85d281c0be2783d4 100644
 --- a/drivers/misc/xiaomi_nodes/Makefile
 +++ b/drivers/misc/xiaomi_nodes/Makefile
-@@ -10,3 +10,7 @@ obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
+@@ -10,3 +10,8 @@ obj-$(CONFIG_ROTHKO_XIAOMI_PROC_NODES)	+= xiaomi_proc_nodes.o \
  					   rothko_simtray.o \
  					   rothko_mi_t1_gpio.o \
  					   rothko_wifi_gpio.o
@@ -270,11 +337,12 @@ index 6d551e8642d6d3b8c212bb9bead9439d7fffe54a..3950c1065e9591390f704c0f6e3e6a28
 +obj-$(CONFIG_ROTHKO_OS4_RTG)		+= perf_actuator.o
 +obj-$(CONFIG_ROTHKO_DYNAMIC_READAHEAD)	+= dynamic_readahead.o
 +obj-$(CONFIG_ROTHKO_MI_TRACE_MEM)	+= mi_kernel_monitor.o
++obj-$(CONFIG_ROTHKO_XIAOMI_NODES)	+= unionpower.o
 diff --git a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415371eda63 100644
+index 8624d85a672ab2e38b365258c95ceca05718a9b2..f9517294ddaa81178223dff693ab6c352d9f8612 100644
 --- a/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
 +++ b/drivers/misc/xiaomi_nodes/xiaomi_iorap.c
-@@ -1,160 +1,1036 @@
+@@ -1,160 +1,1641 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * Xiaomi Launch Boost (/dev/iorap_dev) compatibility driver for Linux 6.18.
@@ -293,7 +361,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 + * (files/drivers/misc/iorap2.c and iorap2_v3.h, GPL-2.0-only).
 + * See also Yawn719/k70-kernel-6.18 c868fafc6dd435dd9aecbf7b4b99e4f3940f7767
 + * for the 6.18 hooks, OS4 version line and public code path filter.
-+ * Only supply page metadata to iorapd. No file contents or page-table scan.
++ * MiCode/MTK_kernel_device_modules aca93549aa3b88cc2f271818ca7c071efc475e5a
++ * drivers/misc/xiaomi/iorap2: mi_lb_def.h, launch_boost_{collect,flush,preread}.c,
++ * pte_hot_preread.{c,h}. One device, one capture stream, separate encoders.
++ * The V3 ordered-range protocol remains a rothko compatibility extension.
   */
 -
 -#define pr_fmt(fmt) "xiaomi-iorap: " fmt
@@ -333,12 +404,103 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +#include <linux/workqueue.h>
 +#include <trace/hooks/mm.h>
 +
-+#define IORAP2_V3_CANCEL	0xc1084c06U
-+#define IORAP2_V3_START		0xc1084c01U
-+#define IORAP2_V3_CLEAR		0xc1084c03U
-+#define IORAP2_V3_FINISH		0xc1084c05U
-+#define IORAP2_V3_GET_SIZE	0xc1084c07U
-+#define IORAP2_V3_GET_RECORD	0xc1084c08U
++#include <linux/pagewalk.h>
++#include <linux/hugetlb.h>
++#include <linux/sched/mm.h>
++#include <linux/sched/task.h>
++#include <linux/fadvise.h>
++#include <linux/mman.h>
++#include <linux/ktime.h>
++#include <linux/magic.h>
++#include <linux/pgtable.h>
++#include <linux/uidgid.h>
++#include <linux/vmstat.h>
++
++/* SPDX-License-Identifier: GPL-2.0-only
++ * Copyright (c) 2024-2024 XRing Technologies Co., Ltd.
++ *
++ * This software is licensed under the terms of the GNU General Public
++ * License version 2, as published by the Free Software Foundation, and
++ * may be copied, distributed, and modified under those terms.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ */
++#define LB_DEV_NAME	"iorap_dev"
++#define PREREAD_FILE_SIZE (2048 * 1024 * 1024UL)
++
++#define PREREAD_THREAD_CNT 1
++
++#define MAX_APPS_LIST 100
++#define MAX_COLLECT_PIDS 5
++
++#define LB_MAGIC 'L'
++
++#define LB_COLLECT	_IOWR(LB_MAGIC, 0x1, struct lb_owner)
++#define LB_PREREAD	_IOWR(LB_MAGIC, 0x2, struct lb_owner)
++#define LB_CLEAR	_IOWR(LB_MAGIC, 0x3, struct lb_owner)
++#define LB_FLUSH	_IOWR(LB_MAGIC, 0x4, struct lb_owner)
++#define LB_STOP	_IOWR(LB_MAGIC, 0x5, struct lb_owner)
++#define LB_ABORT	_IOWR(LB_MAGIC, 0x6, struct lb_owner)
++#define LB_GET_PREREAD_INFO_SIZE	_IOWR(LB_MAGIC, 0x7, struct lb_owner)
++#define LB_GET_PREREAD_INFO   		_IOWR(LB_MAGIC, 0x8, struct lb_owner)
++#define LB_GET_APP_NAMES			_IOWR(LB_MAGIC, 0x9, struct lb_owner)
++
++#define LB_PTE_SNAPSHOT	_IOWR(LB_MAGIC, 0x10, struct lb_owner)
++#define LB_PTE_PREREAD	_IOWR(LB_MAGIC, 0x11, struct lb_owner)
++#define LB_PTE_STOP	_IOWR(LB_MAGIC, 0x12, struct lb_owner)
++#define LB_PTE_INTERRUPT	_IOWR(LB_MAGIC, 0x13, struct lb_owner)
++
++
++enum APP_LAUNCH_CMD {
++	APP_LAUNCH_NONE = 0,
++	APP_COLLECT_START,
++	APP_PREREAD_START,
++	APP_LAUNCH_FINISH,
++	APP_LAUNCH_ABORT,
++	APP_LAUNCH_MAX
++};
++
++struct lb_owner {
++	unsigned int uid;
++	int pid;
++	char package_name[256];
++};
++
++struct lb_app_list {
++	unsigned int app_nums;
++	struct lb_owner owner[MAX_APPS_LIST];
++};
++
++typedef struct lb_app_preread_file_info {
++	struct timespec64 i_mtime;
++	unsigned long i_ino;
++	loff_t i_size;
++	char file_path[256];
++	unsigned int bitmap_longs;
++	unsigned long bitmaps[];
++}app_preread_file_info;
++
++struct lb_app_preread_info {
++	struct lb_owner owner;
++	unsigned int files;
++	unsigned long file_info_buf_size;
++	/* followed by variable-sized app_preread_file_info entries */
++};
++
++struct lb_app_preread_info_size {
++	struct lb_owner owner;
++	unsigned long info_size;
++};
++
++#define IORAP2_V3_CANCEL LB_ABORT
++#define IORAP2_V3_START LB_COLLECT
++#define IORAP2_V3_CLEAR LB_CLEAR
++#define IORAP2_V3_FINISH LB_STOP
++#define IORAP2_V3_GET_SIZE LB_GET_PREREAD_INFO_SIZE
++#define IORAP2_V3_GET_RECORD LB_GET_PREREAD_INFO
 +#define IORAP2_V3_GET_VERSION	0x80044c14U
 +#define IORAP2_V3_VERSION	0x00030000U
 +#define IORAP2_V3_NAME_BYTES	256
@@ -391,61 +553,33 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	__le32 end_page_exclusive;
 +};
 +
-+struct iorap2_legacy_key {
-+	__le32 uid;
-+	__le32 reserved;
-+	char package[IORAP2_V3_NAME_BYTES];
-+};
-+
-+struct iorap2_legacy_size {
-+	struct iorap2_legacy_key key;
-+	__le64 total_bytes;
-+};
-+
-+struct iorap2_legacy_record {
-+	struct iorap2_legacy_key key;
-+	__le32 file_count;
-+	__le32 reserved;
-+	__le64 total_bytes;
-+	__u8 payload[];
-+};
-+
-+struct iorap2_legacy_seq_file {
-+	__le64 mtime_sec;
-+	__u8 metadata[16];
-+	__le32 page_count;
-+	__le32 reserved0;
-+	char path[IORAP2_V3_NAME_BYTES];
-+	__le32 bitmap_words;
-+	__le32 reserved1;
-+	__le64 bitmap[];
-+};
- 
--#define LB_IOC_MAGIC		'L'
--#define LB_DRIVER_VERSION_V3	0x00030000U
--#define LB_PREREAD_HDR_SIZE	264U
 +#define IORAP2_SESSIONS		2
 +#define IORAP2_RECORDS		12
 +#define IORAP2_FILES		48
 +#define IORAP2_EVENTS		2048
-+#define IORAP2_FILE_PAGES	65536U
-+#define IORAP2_RECORD_BYTES	SZ_512K
++#define IORAP2_FILE_PAGES	524288U
++#define IORAP2_RECORD_BYTES	SZ_1M
 +#define IORAP2_SESSION_TTL	(10 * HZ)
 +#define IORAP2_SIZE_BYTES	offsetof(struct iorap2_v3_query, file_count)
  
--struct lb_preread_hdr {
--	u8 raw[LB_PREREAD_HDR_SIZE];
+-#define LB_IOC_MAGIC		'L'
+-#define LB_DRIVER_VERSION_V3	0x00030000U
+-#define LB_PREREAD_HDR_SIZE	264U
 +static_assert(PAGE_SHIFT == IORAP2_V3_PAGE_SHIFT);
 +static_assert(sizeof(struct iorap2_v3_collect) == 0x108);
 +static_assert(IORAP2_SIZE_BYTES == 0x118);
 +static_assert(sizeof(struct iorap2_v3_query) == 0x130);
 +static_assert(offsetof(struct iorap2_v3_seq_file, bitmap) == 0x128);
 +static_assert(sizeof(struct iorap2_v3_range) == 0xc);
-+static_assert(sizeof(struct iorap2_legacy_key) == 0x108);
-+static_assert(sizeof(struct iorap2_legacy_size) == 0x110);
-+static_assert(sizeof(struct iorap2_legacy_record) == 0x118);
-+static_assert(sizeof(struct iorap2_legacy_seq_file) == sizeof(struct iorap2_v3_seq_file));
-+
++static_assert(sizeof(struct lb_owner) == 0x108);
++static_assert(sizeof(struct lb_app_preread_info_size) == 0x110);
++static_assert(sizeof(struct lb_app_preread_info) == 0x118);
++static_assert(offsetof(app_preread_file_info, bitmaps) == 0x128);
++static_assert(LB_GET_PREREAD_INFO_SIZE == 0xc1084c07U);
++static_assert(LB_GET_PREREAD_INFO == 0xc1084c08U);
+ 
+-struct lb_preread_hdr {
+-	u8 raw[LB_PREREAD_HDR_SIZE];
 +struct iorap2_key {
 +	kuid_t uid;
 +	char package[IORAP2_V3_NAME_BYTES];
@@ -465,30 +599,28 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	u32 legacy_offset;
 +	int wire_index;
 +};
- 
--static atomic_t iorap_open_count = ATOMIC_INIT(0);
++
 +struct iorap2_event {
 +	u32 first;
 +	u32 end;
 +	u16 file;
 +};
- 
--static int iorap_open(struct inode *inode, struct file *filp)
++
 +struct iorap2_capture {
 +	struct iorap2_key key;
 +	struct pid *pid;
-+	unsigned long expires;
++	unsigned long expires, started;
 +	unsigned int nr_files;
 +	unsigned int nr_events;
 +	u32 pages_left;
 +	struct iorap2_source files[IORAP2_FILES];
 +	struct iorap2_event events[IORAP2_EVENTS];
 +};
-+
+ 
+-static atomic_t iorap_open_count = ATOMIC_INIT(0);
 +struct iorap2_legacy {
 +	size_t size;
-+	struct iorap2_legacy_record *wire;
-+	time64_t *mtimes;
++	struct lb_app_preread_info *wire;
 +};
 +
 +struct iorap2_record {
@@ -500,9 +632,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +
 +struct iorap2_client {
 +	u64 generation;
++	struct iorap2_key key;
 +	bool legacy;
 +};
-+
+ 
+-static int iorap_open(struct inode *inode, struct file *filp)
 +static void iorap2_expire_captures(struct work_struct *work);
 +static DECLARE_DELAYED_WORK(iorap2_expiry, iorap2_expire_captures);
 +
@@ -534,8 +668,9 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	u32 appid = __kuid_val(uid) % 100000;
 +
 +	return appid >= 10000 && appid < 20000;
-+}
-+
+ }
+ 
+-static int iorap_release(struct inode *inode, struct file *filp)
 +/*
 + * Inspired by OPlus dynamic_readahead (MT6993). No OPlus UX dependencies.
 + * Preserve explicit IO and tiny windows on built-in kernels. Only trim
@@ -543,7 +678,9 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 + */
 +static void trim_background_ra(struct readahead_control *rac,
 +			       unsigned long *limit, unsigned long requested)
-+{
+ {
+-	atomic_dec_if_positive(&iorap_open_count);
+-	return 0;
 +	unsigned long window;
 +
 +	if (!READ_ONCE(background_ra) || !rac || !rac->ra || !rac->file ||
@@ -557,12 +694,14 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		return;
 +	*limit = max(requested, max(8UL, *limit / 2));
 +	atomic64_inc(&ra_reductions);
-+}
-+
+ }
+ 
+-static ssize_t iorap_read(struct file *filp, char __user *buf,
+-			  size_t count, loff_t *ppos)
 +#ifdef MODULE
 +static void iorap2_ra_hook(void *unused, struct readahead_control *rac,
 +			   unsigned long *limit)
-+{
+ {
 +	trim_background_ra(rac, limit, 1);
 +}
 +#else
@@ -570,13 +709,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		     unsigned long requested)
 +{
 +	trim_background_ra(rac, limit, requested);
- }
++}
 +#endif
- 
--static int iorap_release(struct inode *inode, struct file *filp)
++
 +static bool iorap2_authorized(void)
- {
--	atomic_dec_if_positive(&iorap_open_count);
++{
 +	kuid_t uid = current_euid();
 +
 +	return uid_eq(uid, GLOBAL_ROOT_UID) || uid_eq(uid, KUIDT_INIT(1000));
@@ -609,14 +746,17 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	if (!READ_ONCE(iorap2_nr_active) || !READ_ONCE(enabled) || first >= end || !file)
 +		return;
 +	inode = file_inode(file);
-+	if (!S_ISREG(inode->i_mode))
++	if (!S_ISREG(inode->i_mode) || !inode->i_sb ||
++	    (inode->i_sb->s_magic != F2FS_SUPER_MAGIC &&
++	     inode->i_sb->s_magic != EROFS_SUPER_MAGIC_V1 &&
++	     inode->i_sb->s_magic != EXT4_SUPER_MAGIC))
 +		return;
 +	spin_lock_irqsave(&iorap2_capture_lock, flags);
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
 +		capture = iorap2_active[i];
 +		if (capture && capture->pid == task_tgid(current) &&
 +		    uid_eq(capture->key.uid, current_uid()) &&
-+		    time_before(jiffies, capture->expires))
++		    time_before(jiffies, capture->started + 2 * HZ))
 +			break;
 +	}
 +	if (i == ARRAY_SIZE(iorap2_active))
@@ -641,8 +781,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	for (i = 0; i < capture->nr_files; i++) {
 +		struct file *saved = capture->files[i].file;
 +
-+		if (saved->f_path.dentry == file->f_path.dentry &&
-+		    saved->f_path.mnt == file->f_path.mnt)
++		if (file_inode(saved)->i_sb->s_dev == inode->i_sb->s_dev &&
++		    file_inode(saved)->i_ino == inode->i_ino)
 +			break;
 +	}
 +	if (i == IORAP2_FILES)
@@ -727,11 +867,402 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	kvfree(capture);
 +}
 +
++/*
++ * MiCode tanzanite-w-oss, pte_hot_preread.c. Keep the hot-page classifier,
++ * locked PMD scan and one-shot replay. Bound records before taking any PTL.
++ * The application mm is pinned with mmgrab, not a permanent mm_users ref.
++ */
++#ifndef MODULE
++#define MPS_MAX_RUNS 256
++#define MPS_HOT_LIMIT 2048
++#define MPS_SLOTS 8
++struct mi_hot_run {
++	unsigned long addr, end, ino;
++	dev_t dev;
++	pgoff_t pgoff;
++};
++
++struct pte_record {
++	struct mm_struct *rec_mm;
++	struct iorap2_key key;
++	int pid;
++	bool running, interrupted;
++	unsigned long expires;
++	u64 deadline;
++	unsigned int nr_active, nr_refer_young, nr_referenced, nr_young;
++	unsigned int nr_file, nr_anon, nr_runs, nr_pages, visited;
++	struct mi_hot_run runs[MPS_MAX_RUNS];
++};
++
++static struct pte_record *mi_hot[MPS_SLOTS];
++static bool pte_preread = true;
++module_param(pte_preread, bool, 0600);
++static u64 mi_snapshots, mi_replays, mi_hot_pages, mi_requested, mi_cancelled;
++static atomic_t mi_running = ATOMIC_INIT(0);
++
++#define MPS_PAGE_TYPE_ANON 0x01
++#define MPS_PAGE_TYPE_FILE 0x02
++#define MPS_ACTION_SNAPSHOT_TYPE(flags) ((flags)&0x03)
++#define MPS_ACTION_PREPAGE_TYPE(flags) (((flags) >> 4) & 0x03)
++#define MPS_ANON_BEGIN_ADDR SZ_4G
++
++static inline bool mps_skip_vma(struct vm_area_struct *vma, uint32_t types)
++{
++	if (is_vm_hugetlb_page(vma))
++		return true;
++	if (vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP))
++		return true;
++	if (!vma->vm_file && !(types & MPS_PAGE_TYPE_ANON))
++		return true;
++	if (vma->vm_file && !(types & MPS_PAGE_TYPE_FILE))
++		return true;
++	return false;
++}
++
++static inline bool mps_page_is_hot(struct page *page, pte_t ptent,
++				   struct pte_record *mps_rec)
++{
++	struct folio *folio = page_folio(page);
++
++	if (folio_test_active(folio)) {
++		mps_rec->nr_active++;
++		return true;
++	} else {
++		bool refer = folio_test_referenced(folio);
++		bool young = pte_young(ptent);
++
++		if (young)
++			mps_rec->nr_young++;
++		if (refer)
++			mps_rec->nr_referenced++;
++		if (refer && young) {
++			mps_rec->nr_refer_young++;
++			return true;
++		}
++	}
++	return false;
++}
++
++static int mps_rec_set_hot(struct pte_record *r, struct vm_area_struct *vma,
++			   unsigned long addr)
++{
++	struct mi_hot_run *run = r->nr_runs ? &r->runs[r->nr_runs - 1] : NULL;
++	struct inode *inode = vma->vm_file ? file_inode(vma->vm_file) : NULL;
++
++	if (r->nr_pages >= MPS_HOT_LIMIT)
++		return 1;
++	if (!run || run->end != addr || addr == vma->vm_start) {
++		if (r->nr_runs == MPS_MAX_RUNS)
++			return 1;
++		run = &r->runs[r->nr_runs++];
++		run->addr = addr;
++		if (inode) {
++			run->dev = inode->i_sb->s_dev;
++			run->ino = inode->i_ino;
++			run->pgoff = linear_page_index(vma, addr);
++		}
++	}
++	run->end = addr + PAGE_SIZE;
++	r->nr_pages++;
+ 	return 0;
+ }
+ 
+-static ssize_t iorap_write(struct file *filp, const char __user *buf,
+-			   size_t count, loff_t *ppos)
++static int mps_hot_pte_range(pmd_t *pmd, unsigned long addr, unsigned long end,
++			     struct mm_walk *walk)
+ {
+-	u8 kbuf[64];
+-	size_t to_copy;
++	struct pte_record *mps_rec = walk->private;
++	struct vm_area_struct *vma = walk->vma;
++	int ret = 0;
++	pte_t *pte = NULL, *entry;
++	pte_t ptent;
++	spinlock_t *ptl = NULL;
++	struct page *page = NULL;
++	uint32_t nr_pages = 0;
+ 
+-	if (!count)
++	if (ktime_get_ns() >= mps_rec->deadline || READ_ONCE(mps_rec->interrupted))
++		return 1;
++	if (!pmd_present(pmdp_get(pmd)) || pmd_leaf(pmdp_get(pmd)))
+ 		return 0;
+-	to_copy = min_t(size_t, count, sizeof(kbuf));
+-	if (copy_from_user(kbuf, buf, to_copy))
+-		return -EFAULT;
+-	return count;
++	pte = entry = pte_offset_map_lock(vma->vm_mm, pmd, addr, &ptl);
++	if (NULL == pte)
++		return 0;
++	for (; addr != end; pte++, addr += PAGE_SIZE) {
++		ptent = ptep_get(pte);
++		if (!pte_present(ptent))
++			continue;
++		page = vm_normal_page(vma, addr, ptent);
++		if (!page)
++			continue;
++
++		if (!mps_page_is_hot(page, ptent, mps_rec))
++			continue;
++		ret = mps_rec_set_hot(mps_rec, vma, addr);
++		if (ret)
++			break;
++		nr_pages++;
++	}
++	/* Unlock the original mapping even when the page budget is full. */
++	pte_unmap_unlock(entry, ptl);
++	if (!vma->vm_file)
++		mps_rec->nr_anon += nr_pages;
++	else
++		mps_rec->nr_file += nr_pages;
++	return ret;
+ }
+ 
+-static __poll_t iorap_poll(struct file *filp, struct poll_table_struct *wait)
++static int mps_rec_snapshot(struct pte_record *mps_rec, uint32_t flags)
+ {
+-	return EPOLLIN | EPOLLRDNORM | EPOLLOUT | EPOLLWRNORM;
++	struct mm_struct *mm = mps_rec->rec_mm;
++	struct vm_area_struct *vma;
++	uint32_t types = MPS_ACTION_SNAPSHOT_TYPE(flags);
++	int ret = 0;
++	const struct mm_walk_ops snapshot_ops = {
++		.pmd_entry = mps_hot_pte_range,
++		.walk_lock = PGWALK_RDLOCK,
++	};
++	VMA_ITERATOR(vmi, mm, 0);
++
++	if (!mmap_read_trylock(mm))
++		return -EAGAIN;
++	mps_rec->deadline = ktime_get_ns() + 4 * NSEC_PER_MSEC;
++	for_each_vma(vmi, vma) {
++		if (++mps_rec->visited > 2048 || ktime_get_ns() >= mps_rec->deadline ||
++		    fatal_signal_pending(current) || READ_ONCE(mps_rec->interrupted))
++			break;
++		if (!vma->vm_file && vma->vm_end <= MPS_ANON_BEGIN_ADDR)
++			continue;
++		if (mps_skip_vma(vma, types) || !(vma->vm_flags & VM_READ) ||
++		    (vma->vm_flags & (VM_IO | VM_LOCKED | VM_HUGETLB)))
++			continue;
++		ret = walk_page_range(mm, vma->vm_start,
++				      min(vma->vm_end, vma->vm_start + SZ_64M),
++				      &snapshot_ops, mps_rec);
++		if (ret)
++			break;
++	}
++	mmap_read_unlock(mm);
++	return ret < 0 ? ret : 0;
+ }
+ 
+-static long iorap_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++/* 6.18 MADV_WILLNEED uses its current swap cache and file fadvise paths. */
++static unsigned int mps_rec_prepage(struct pte_record *r)
+ {
+-	void __user *uarg = (void __user *)arg;
++	struct mm_struct *mm = r->rec_mm;
++	u64 deadline = ktime_get_ns() + 8 * NSEC_PER_MSEC;
++	unsigned int i, sent = 0;
+ 
+-	switch (cmd) {
+-	case LB_GET_VERSION: {
+-		u32 ver = LB_DRIVER_VERSION_V3;
++	for (i = 0; i < r->nr_runs; i++) {
++		struct mi_hot_run *run = &r->runs[i];
++		struct vm_area_struct *vma;
++		bool same;
+ 
+-		if (!uarg)
+-			return -EINVAL;
+-		if (copy_to_user(uarg, &ver, sizeof(ver)))
+-			return -EFAULT;
++		if (READ_ONCE(r->interrupted) || fatal_signal_pending(current) ||
++		    ktime_get_ns() >= deadline || !READ_ONCE(pte_preread) ||
++		    global_zone_page_state(NR_FREE_PAGES) <= READ_ONCE(free_high) ||
++		    !mmap_read_trylock(mm))
++			break;
++		vma = vma_lookup(mm, run->addr);
++		same = vma && run->end <= vma->vm_end && (vma->vm_flags & VM_READ) &&
++		       !(vma->vm_flags & (VM_IO | VM_LOCKED | VM_HUGETLB | VM_MIXEDMAP | VM_PFNMAP));
++		if (same && vma->vm_file) {
++			struct inode *inode = file_inode(vma->vm_file);
++
++			same = run->ino && run->ino == inode->i_ino &&
++			       run->dev == inode->i_sb->s_dev &&
++			       run->pgoff == linear_page_index(vma, run->addr);
++		} else if (same) {
++			same = !run->ino;
++		}
++		mmap_read_unlock(mm);
++		if (same && !do_madvise(mm, run->addr, run->end - run->addr, MADV_WILLNEED))
++			sent += (run->end - run->addr) >> PAGE_SHIFT;
++		cond_resched();
++	}
++	return sent;
++}
++
++/* Slot transitions use the device mutex. Neither walk nor I/O holds it. */
++static void mi_discard(unsigned int slot)
++{
++	struct pte_record *r = mi_hot[slot];
++
++	if (!r)
++		return;
++	if (r->running) {
++		WRITE_ONCE(r->interrupted, true);
++		return;
++	}
++	mi_hot[slot] = NULL;
++	mmdrop(r->rec_mm);
++	kvfree(r);
++}
++
++static bool mi_expire_hot(void)
++{
++	unsigned int i;
++	bool pending = false;
++
++	for (i = 0; i < MPS_SLOTS; i++) {
++		if (mi_hot[i] && time_after_eq(jiffies, mi_hot[i]->expires))
++			mi_discard(i);
++		if (mi_hot[i])
++			pending = true;
++	}
++	return pending;
++}
++
++static void mi_clear_hot(kuid_t uid, const char *name)
++{
++	unsigned int i;
++
++	for (i = 0; i < MPS_SLOTS; i++)
++		if (mi_hot[i] && (!name || iorap2_key_matches(&mi_hot[i]->key, uid, name)))
++			mi_discard(i);
++}
++
++static int mi_lb_hot_cmd(unsigned int cmd, void __user *arg)
++{
++	struct lb_owner owner;
++	struct task_struct *task;
++	struct mm_struct *mm;
++	struct pte_record *r;
++	unsigned int i, slot = MPS_SLOTS, sent = 0;
++	bool snapshot = cmd == LB_PTE_SNAPSHOT;
++	struct pid *pid;
++	kuid_t uid;
++	int err = 0;
++
++	if (copy_from_user(&owner, arg, sizeof(owner)))
++		return -EFAULT;
++	uid = make_kuid(&init_user_ns, owner.uid);
++	if (!uid_valid(uid) || !app_uid(uid) || owner.pid <= 0 ||
++	    !owner.package_name[0] || !memchr(owner.package_name, 0, sizeof(owner.package_name)))
++		return -EINVAL;
++	mi_expire_hot();
++	for (i = 0; i < MPS_SLOTS; i++) {
++		r = mi_hot[i];
++		if (!r) {
++			slot = i;
++			continue;
++		}
++		if (r->pid == owner.pid && iorap2_key_matches(&r->key, uid, owner.package_name))
++			break;
++	}
++	if (cmd == LB_PTE_INTERRUPT || cmd == LB_PTE_STOP) {
++		if (i < MPS_SLOTS) {
++			mi_discard(i);
++			mi_cancelled++;
++		}
+ 		return 0;
+ 	}
++	if (!READ_ONCE(pte_preread))
++		return -EOPNOTSUPP;
++	if (i < MPS_SLOTS && mi_hot[i]->running)
++		return -EBUSY;
++	if (i == MPS_SLOTS && !snapshot)
++		return 0;
++	if (i < MPS_SLOTS)
++		slot = i;
++	if (slot == MPS_SLOTS || atomic_read(&mi_running) >= 2)
++		return -EBUSY;
++	pid = find_get_pid(owner.pid);
++	task = pid ? get_pid_task(pid, PIDTYPE_PID) : NULL;
++	put_pid(pid);
++	if (!task)
++		return -ESRCH;
++	mm = get_task_mm(task);
++	if (!uid_eq(task_uid(task), uid) || !mm) {
++		if (mm)
++			mmput(mm);
++		put_task_struct(task);
++		return -ESRCH;
++	}
++	put_task_struct(task);
++	if (snapshot) {
++		r = kvzalloc(sizeof(*r), GFP_KERNEL);
++		if (!r) {
++			mmput(mm);
++			return -ENOMEM;
++		}
++		mi_discard(slot);
++		mmgrab(mm);
++		r->rec_mm = mm;
++		r->key.uid = uid;
++		strscpy(r->key.package, owner.package_name, sizeof(r->key.package));
++		r->pid = owner.pid;
++		r->expires = jiffies + 60 * HZ;
++		mi_hot[slot] = r;
++	} else {
++		r = mi_hot[slot];
++		if (r->rec_mm != mm) {
++			mi_discard(slot);
++			mmput(mm);
++			return -ESTALE;
++		}
++	}
++	r->running = true;
++	atomic_inc(&mi_running);
++	mutex_unlock(&iorap2_ioctl_lock);
++	if (snapshot)
++		err = mps_rec_snapshot(r, MPS_PAGE_TYPE_ANON | MPS_PAGE_TYPE_FILE);
++	else
++		sent = mps_rec_prepage(r);
++	mmput(mm);
++	mutex_lock(&iorap2_ioctl_lock);
++	atomic_dec(&mi_running);
++	r->running = false;
++	if (!snapshot) {
++		mi_requested += sent;
++		mi_replays++;
++	} else if (!err && !r->interrupted) {
++		mi_snapshots++;
++		mi_hot_pages += r->nr_pages;
++	}
++	if (!snapshot || err || r->interrupted || !r->nr_pages)
++		mi_discard(slot);
++	else
++		schedule_delayed_work(&iorap2_expiry, IORAP2_SESSION_TTL);
++	return err;
++}
++#else
++static bool mi_expire_hot(void) { return false; }
++static void mi_clear_hot(kuid_t uid, const char *name) {}
++#endif
+ 
+-	case LB_GET_PREREAD_SIZE:
+-	case LB_GET_PREREAD_INFO: {
+-		struct lb_preread_hdr hdr;
 +static void iorap2_expire_captures(struct work_struct *work)
 +{
 +	unsigned long now, delay = IORAP2_SESSION_TTL;
 +	unsigned int i;
-+
+ 
+-		if (!uarg)
+-			return -EINVAL;
+-		if (copy_from_user(&hdr, uarg, sizeof(hdr)))
+-			return -EFAULT;
+-		/* No recorded preread profile yet; iorapd skips cleanly. */
+-		return -ENODATA;
 +	mutex_lock(&iorap2_ioctl_lock);
 +	now = jiffies;
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++) {
@@ -744,12 +1275,14 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +			iorap2_free_capture(iorap2_detach(i));
 +		} else
 +			delay = min(delay, capture->expires - now);
-+	}
-+	if (iorap2_nr_active)
+ 	}
++	if (mi_expire_hot() || iorap2_nr_active)
 +		schedule_delayed_work(&iorap2_expiry, delay);
 +	mutex_unlock(&iorap2_ioctl_lock);
 +}
-+
+ 
+-	default:
+-		return -ENOTTY;
 +static struct iorap2_record *iorap2_find_record(kuid_t uid, const char *package)
 +{
 +	unsigned int i;
@@ -760,15 +1293,25 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		if (wire && from_kuid(&init_user_ns, uid) == le32_to_cpu(wire->uid) &&
 +		    !strcmp(package, wire->package))
 +			return &iorap2_records[i];
-+	}
+ 	}
 +	return NULL;
-+}
-+
+ }
+ 
+-static const struct file_operations iorap_fops = {
+-	.owner		= THIS_MODULE,
+-	.open		= iorap_open,
+-	.release	= iorap_release,
+-	.read		= iorap_read,
+-	.write		= iorap_write,
+-	.poll		= iorap_poll,
+-	.unlocked_ioctl	= iorap_ioctl,
+-	.compat_ioctl	= iorap_ioctl,
+-	.llseek		= noop_llseek,
+-};
 +static void iorap2_free_record(struct iorap2_record *record)
 +{
 +	kvfree(record->wire);
 +	kvfree(record->legacy.wire);
-+	kfree(record->legacy.mtimes);
 +	memset(record, 0, sizeof(*record));
 +}
 +
@@ -776,6 +1319,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +{
 +	unsigned int i;
 +
++	mi_clear_hot(GLOBAL_ROOT_UID, NULL);
 +	for (i = 0; i < ARRAY_SIZE(iorap2_active); i++)
 +		iorap2_free_capture(iorap2_detach(i));
 +	for (i = 0; i < ARRAY_SIZE(iorap2_records); i++)
@@ -794,26 +1338,221 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	if (!on)
 +		drop_all();
 +	mutex_unlock(&iorap2_ioctl_lock);
- 	return 0;
- }
++	return 0;
++}
  
--static ssize_t iorap_read(struct file *filp, char __user *buf,
--			  size_t count, loff_t *ppos)
+-static struct miscdevice iorap_misc = {
+-	.minor	= MISC_DYNAMIC_MINOR,
+-	.name	= "iorap_dev",
+-	.fops	= &iorap_fops,
+-	.mode	= 0660,
 +static const struct kernel_param_ops enable_ops = {
 +	.set = set_enabled,
 +	.get = param_get_bool,
-+};
+ };
 +module_param_cb(enabled, &enable_ops, &enabled, 0600);
 +MODULE_PARM_DESC(enabled, "Collect and serve launch profiles. N discards all profiles");
 +
-+static void iorap2_legacy_header(struct iorap2_legacy_record *wire, size_t size,
-+				 const struct iorap2_v3_query *v3)
++/* Adapted from MiCode launch_boost_collect.c and launch_boost_preread.c.
++ * Compile an independent file bitmap, including the official inode, mtime
++ * and page count. The V3 range stream never doubles as a legacy record.
++ */
++static void mi_lb_app_compiler(struct iorap2_capture *c, struct iorap2_legacy *legacy,
++			       unsigned int files)
 +{
-+	wire->key.uid = v3->uid;
-+	strscpy(wire->key.package, v3->package, sizeof(wire->key.package));
-+	wire->total_bytes = cpu_to_le64(size);
-+	wire->file_count = v3->file_count;
++	struct lb_app_preread_info *info;
++	size_t size = sizeof(*info);
++	unsigned int i;
++
++	for (i = 0; i < c->nr_files; i++) {
++		struct iorap2_source *s = &c->files[i];
++		unsigned long pages;
++
++		if (s->wire_index < 0)
++			continue;
++		pages = DIV_ROUND_UP_ULL(min_t(u64, s->file_size, PREREAD_FILE_SIZE), PAGE_SIZE);
++		if (s->end_page > pages)
++			return;
++		s->legacy_offset = size;
++		size += sizeof(app_preread_file_info) + BITS_TO_LONGS(pages) * sizeof(unsigned long);
++		if (size > SZ_1M)
++			return;
++	}
++	info = kvzalloc(size, GFP_KERNEL);
++	if (!info)
++		return;
++	info->owner.uid = from_kuid(&init_user_ns, c->key.uid);
++	info->owner.pid = pid_vnr(c->pid);
++	strscpy(info->owner.package_name, c->key.package, sizeof(info->owner.package_name));
++	info->files = files;
++	info->file_info_buf_size = size;
++	for (i = 0; i < c->nr_files; i++) {
++		struct iorap2_source *s = &c->files[i];
++		app_preread_file_info *f;
++
++		if (s->wire_index < 0)
++			continue;
++		f = (void *)info + s->legacy_offset;
++		f->i_mtime.tv_sec = s->mtime;
++		f->i_mtime.tv_nsec = s->mtime_nsec;
++		f->i_ino = file_inode(s->file)->i_ino;
++		f->i_size = DIV_ROUND_UP_ULL(min_t(u64, s->file_size, PREREAD_FILE_SIZE), PAGE_SIZE);
++		strscpy(f->file_path, s->path, sizeof(f->file_path));
++		f->bitmap_longs = BITS_TO_LONGS(f->i_size);
++	}
++	for (i = 0; i < c->nr_events; i++) {
++		const struct iorap2_event *e = &c->events[i];
++		const struct iorap2_source *s = &c->files[e->file];
++		app_preread_file_info *f;
++
++		if (s->wire_index < 0)
++			continue;
++		f = (void *)info + s->legacy_offset;
++		if (e->first < e->end && e->end <= f->i_size)
++			bitmap_set(f->bitmaps, e->first, e->end - e->first);
++	}
++	legacy->wire = info;
++	legacy->size = size;
 +}
++
++static int mi_lb_dealwith_get_app_names(void __user *arg)
++{
++	struct lb_app_list *list;
++	unsigned int i;
++	int ret;
++
++	list = kvzalloc(sizeof(*list), GFP_KERNEL);
++	if (!list)
++		return -ENOMEM;
++	for (i = 0; i < IORAP2_RECORDS && list->app_nums < MAX_APPS_LIST; i++) {
++		struct lb_app_preread_info *info = iorap2_records[i].legacy.wire;
++
++		if (info)
++			list->owner[list->app_nums++] = info->owner;
++	}
++	ret = copy_to_user(arg, list, sizeof(*list)) ? -EFAULT : 0;
++	kvfree(list);
++	return ret;
++}
++
++#ifndef MODULE
++/* Only replay against code already mapped by the requested app. Never
++ * reopen a path supplied by a client or issue I/O with mmap_lock held.
++ */
++static int mi_lb_dealwith_preread_cmd(void __user *arg)
++{
++	struct lb_owner owner;
++	struct iorap2_record *record;
++	struct lb_app_preread_info *info;
++	struct task_struct *task;
++	struct mm_struct *mm;
++	struct pid *pid;
++	unsigned int budget = 1024, calls = 0, scanned = 0;
++	u64 deadline;
++	kuid_t uid;
++
++	if (copy_from_user(&owner, arg, sizeof(owner)))
++		return -EFAULT;
++	uid = make_kuid(&init_user_ns, owner.uid);
++	if (!uid_valid(uid) || !app_uid(uid) || owner.pid <= 0 ||
++	    !owner.package_name[0] || !memchr(owner.package_name, 0, sizeof(owner.package_name)))
++		return -EINVAL;
++	record = iorap2_find_record(uid, owner.package_name);
++	if (!record || !record->legacy.wire)
++		return -ENODATA;
++	if (atomic_read(&mi_running) >= 2)
++		return -EBUSY;
++	pid = find_get_pid(owner.pid);
++	task = pid ? get_pid_task(pid, PIDTYPE_PID) : NULL;
++	put_pid(pid);
++	if (!task)
++		return -ESRCH;
++	mm = get_task_mm(task);
++	if (!uid_eq(task_uid(task), uid) || !mm) {
++		if (mm)
++			mmput(mm);
++		put_task_struct(task);
++		return -ESRCH;
++	}
++	put_task_struct(task);
++	info = kvmalloc(record->legacy.size, GFP_KERNEL);
++	if (!info) {
++		mmput(mm);
++		return -ENOMEM;
++	}
++	memcpy(info, record->legacy.wire, record->legacy.size);
++	atomic_inc(&mi_running);
++	mutex_unlock(&iorap2_ioctl_lock);
++	deadline = ktime_get_ns() + 8 * NSEC_PER_MSEC;
++	{
++		unsigned long addr = 0;
++		char path[IORAP2_V3_NAME_BYTES];
++
++		while (budget && calls < 64 && scanned++ < 1024 && READ_ONCE(enabled) &&
++		       !fatal_signal_pending(current) && ktime_get_ns() < deadline &&
++		       global_zone_page_state(NR_FREE_PAGES) > READ_ONCE(free_high)) {
++			struct vm_area_struct *vma;
++			struct file *file;
++			app_preread_file_info *f = (void *)info + sizeof(*info);
++			struct inode *inode;
++			const char *name;
++			unsigned int i;
++
++			if (!mmap_read_trylock(mm))
++				break;
++			vma = find_vma(mm, addr);
++			if (!vma) {
++				mmap_read_unlock(mm);
++				break;
++			}
++			addr = vma->vm_end;
++			file = vma->vm_file;
++			if (file && (vma->vm_flags & VM_READ))
++				get_file(file);
++			else
++				file = NULL;
++			mmap_read_unlock(mm);
++			if (!file)
++				continue;
++			inode = file_inode(file);
++			name = d_path(&file->f_path, path, sizeof(path));
++			if (!S_ISREG(inode->i_mode) || !public_code_path(name))
++				goto next;
++			for (i = 0; i < info->files; i++) {
++				unsigned long start, end = 0, last = f->i_size;
++
++				if (f->i_ino == inode->i_ino && f->i_mtime.tv_sec == inode_get_mtime_sec(inode) &&
++				    f->i_mtime.tv_nsec == inode_get_mtime_nsec(inode) &&
++				    !strcmp(f->file_path, name)) {
++					while (budget && calls < 64 && ktime_get_ns() < deadline) {
++						start = find_next_bit(f->bitmaps, last, end);
++						if (start >= last)
++							break;
++						end = find_next_zero_bit(f->bitmaps, last, start);
++						end = min(end, start + budget);
++						calls++;
++						budget -= end - start;
++						if (vfs_fadvise(file, start << PAGE_SHIFT,
++								(end - start) << PAGE_SHIFT, POSIX_FADV_WILLNEED))
++							break;
++					}
++					f->i_ino = 0;
++					break;
++				}
++				f = (void *)(f->bitmaps + f->bitmap_longs);
++			}
++next:
++			fput(file);
++		}
++	}
++	kvfree(info);
++	mmput(mm);
++	mutex_lock(&iorap2_ioctl_lock);
++	atomic_dec(&mi_running);
++	mi_requested += 1024 - budget;
++	return 0;
++}
++#endif
 +
 +static void iorap2_publish(struct iorap2_capture *capture,
 +			   struct iorap2_v3_query *wire, size_t size,
@@ -844,12 +1583,11 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +}
 +
 +static int iorap2_compile(struct iorap2_capture *capture)
- {
++{
 +	bool real = READ_ONCE(timed);
 +	struct iorap2_legacy legacy = {};
 +	struct iorap2_v3_query *wire;
 +	size_t bytes = sizeof(*wire), paths = 1;
-+	size_t legacy_bytes = sizeof(struct iorap2_legacy_record);
 +	unsigned int i, files = 0, ranges = 0;
 +	char name[IORAP2_V3_NAME_BYTES];
 +	u8 *range_bytes;
@@ -872,8 +1610,6 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		src->wire_index = files++;
 +		seq_bytes = sizeof(struct iorap2_v3_seq_file) +
 +			    DIV_ROUND_UP(src->end_page, 64) * sizeof(__le64);
-+		src->legacy_offset = legacy_bytes;
-+		legacy_bytes += seq_bytes;
 +		if (real) {
 +			paths += strlen(src->path) + 1;
 +		} else {
@@ -901,17 +1637,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	strscpy(wire->package, capture->key.package, sizeof(wire->package));
 +	wire->total_bytes = cpu_to_le64(bytes);
 +	wire->file_count = cpu_to_le32(files);
-+	if (legacy_bytes <= IORAP2_RECORD_BYTES) {
-+		if (real) {
-+			legacy.wire = kvzalloc(legacy_bytes, GFP_KERNEL);
-+			if (legacy.wire)
-+				iorap2_legacy_header(legacy.wire, legacy_bytes, wire);
-+		} else {
-+			legacy.mtimes = kcalloc(files, sizeof(*legacy.mtimes), GFP_KERNEL);
-+		}
-+		if (legacy.wire || legacy.mtimes)
-+			legacy.size = legacy_bytes;
-+	}
++	mi_lb_app_compiler(capture, &legacy, files);
 +	if (real) {
 +		wire->mtime_bytes = cpu_to_le32(files * sizeof(__le32));
 +		wire->path_bytes = cpu_to_le32(paths);
@@ -925,16 +1651,6 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +
 +		if (src->wire_index < 0)
 +			continue;
-+		if (legacy.mtimes)
-+			legacy.mtimes[src->wire_index] = src->mtime;
-+		if (legacy.wire) {
-+			struct iorap2_legacy_seq_file *seq = (void *)legacy.wire + src->legacy_offset;
-+
-+			seq->mtime_sec = cpu_to_le64(src->mtime);
-+			seq->page_count = cpu_to_le32(src->end_page);
-+			seq->bitmap_words = cpu_to_le32(DIV_ROUND_UP(src->end_page, 64));
-+			strscpy(seq->path, src->path, sizeof(seq->path));
-+		}
 +		if (real) {
 +			size_t len = strlen(src->path) + 1;
 +
@@ -956,11 +1672,6 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +
 +		if (src->wire_index < 0)
 +			continue;
-+		if (legacy.wire) {
-+			struct iorap2_legacy_seq_file *seq = (void *)legacy.wire + src->legacy_offset;
-+
-+			bitmap_set((unsigned long *)seq->bitmap, event->first, event->end - event->first);
-+		}
 +		if (real) {
 +			struct iorap2_v3_range range = {
 +				.file_index = cpu_to_le16(src->wire_index),
@@ -972,20 +1683,17 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +			range_bytes += sizeof(range);
 +		} else {
 +			struct iorap2_v3_seq_file *seq = (void *)wire + src->seq_offset;
-+
+ 
+-static int __init xiaomi_iorap_init(void)
 +			bitmap_set((unsigned long *)seq->bitmap, event->first, event->end - event->first);
 +		}
 +	}
 +	iorap2_publish(capture, wire, bytes, legacy);
- 	return 0;
- }
- 
--static ssize_t iorap_write(struct file *filp, const char __user *buf,
--			   size_t count, loff_t *ppos)
++	return 0;
++}
++
 +static int iorap2_control(unsigned int cmd, void __user *arg)
  {
--	u8 kbuf[64];
--	size_t to_copy;
 +	struct iorap2_v3_collect request;
 +	struct iorap2_capture *capture, *old;
 +	struct iorap2_record *record;
@@ -996,15 +1704,13 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	bool live;
 +	kuid_t uid;
 +	u32 nr;
-+	int ret;
+ 	int ret;
  
--	if (!count)
--		return 0;
--	to_copy = min_t(size_t, count, sizeof(kbuf));
--	if (copy_from_user(kbuf, buf, to_copy))
+-	BUILD_BUG_ON(LB_GET_VERSION != 0x80044c14U);
+-	BUILD_BUG_ON(LB_GET_PREREAD_SIZE != 0xc1084c07U);
+-	BUILD_BUG_ON(LB_GET_PREREAD_INFO != 0xc1084c08U);
 +	if (copy_from_user(&request, arg, sizeof(request)))
- 		return -EFAULT;
--	return count;
++		return -EFAULT;
 +	if (!request.package[0] || !memchr(request.package, '\0', sizeof(request.package)))
 +		return -EINVAL;
 +	uid = make_kuid(&init_user_ns, le32_to_cpu(request.uid));
@@ -1040,6 +1746,7 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		iorap2_free_capture(capture);
 +	}
 +	if (cmd == IORAP2_V3_CLEAR) {
++		mi_clear_hot(uid, request.package);
 +		record = iorap2_find_record(uid, request.package);
 +		if (record)
 +			iorap2_free_record(record);
@@ -1069,7 +1776,8 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	}
 +	capture->pid = pid;
 +	capture->pages_left = SZ_16M / PAGE_SIZE;
-+	capture->expires = jiffies + IORAP2_SESSION_TTL;
++	capture->started = jiffies;
++	capture->expires = capture->started + IORAP2_SESSION_TTL;
 +	capture->key.uid = uid;
 +	strscpy(capture->key.package, request.package, sizeof(capture->key.package));
 +	spin_lock_irqsave(&iorap2_capture_lock, flags);
@@ -1083,42 +1791,13 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	iorap2_free_capture(old);
 +	iorap2_starts++;
 +	return 0;
- }
- 
--static __poll_t iorap_poll(struct file *filp, struct poll_table_struct *wait)
-+static int iorap2_copy_legacy(const struct iorap2_record *record, void __user *arg)
- {
--	return EPOLLIN | EPOLLRDNORM | EPOLLOUT | EPOLLWRNORM;
-+	struct iorap2_legacy_record *wire = record->legacy.wire;
-+	size_t size = record->legacy.size;
-+	struct iorap2_legacy_seq_file *seq;
-+	unsigned int i;
-+	int ret;
++}
 +
-+	if (wire)
-+		return copy_to_user(arg, wire, size) ? -EFAULT : 0;
-+	wire = kvzalloc(size, GFP_KERNEL);
-+	if (!wire)
-+		return -ENOMEM;
-+	iorap2_legacy_header(wire, size, record->wire);
-+	memcpy(wire->payload, record->wire->payload, size - sizeof(*wire));
-+	seq = (void *)wire->payload;
-+	for (i = 0; i < le32_to_cpu(wire->file_count); i++) {
-+		seq->mtime_sec = cpu_to_le64(record->legacy.mtimes[i]);
-+		seq = (void *)(seq->bitmap + le32_to_cpu(seq->bitmap_words));
-+	}
-+	ret = copy_to_user(arg, wire, size) ? -EFAULT : 0;
-+	kvfree(wire);
-+	return ret;
- }
- 
--static long iorap_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 +static int iorap2_query(struct iorap2_client *client, unsigned int cmd, void __user *arg)
- {
--	void __user *uarg = (void __user *)arg;
++{
 +	union {
-+		struct iorap2_legacy_key key;
-+		struct iorap2_legacy_record old;
++		struct lb_owner key;
++		struct lb_app_preread_info old;
 +		struct iorap2_v3_query v3;
 +	} request;
 +	const bool sizing = cmd == IORAP2_V3_GET_SIZE;
@@ -1129,21 +1808,17 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	size_t size;
 +	__le64 capacity;
 +	int ret;
- 
--	switch (cmd) {
--	case LB_GET_VERSION: {
--		u32 ver = LB_DRIVER_VERSION_V3;
++
 +	if (sizing) {
 +		u32 first;
- 
--		if (!uarg)
--			return -EINVAL;
--		if (copy_to_user(uarg, &ver, sizeof(ver)))
++
 +		client->generation = 0;
 +		queries++;
 +		if (get_user(first, (u32 __user *)arg))
- 			return -EFAULT;
++			return -EFAULT;
 +		/* V3 starts with mode plus padding. Legacy starts with the UID. */
++		if (first > IORAP2_V3_REAL_TIMING && first < 10000)
++			return -EINVAL;
 +		legacy = first >= 10000;
 +		if (copy_from_user(&request, arg, legacy ? sizeof(request.key) :
 +				   IORAP2_SIZE_BYTES))
@@ -1156,9 +1831,12 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +			return -EFAULT;
 +	}
 +	if (legacy) {
-+		uid = make_kuid(&init_user_ns, le32_to_cpu(request.key.uid));
-+		package = request.key.package;
++		uid = make_kuid(&init_user_ns, request.key.uid);
++		package = request.key.package_name;
 +	} else {
++		if (request.v3.mode > IORAP2_V3_REAL_TIMING ||
++		    memchr_inv(request.v3.reserved0, 0, sizeof(request.v3.reserved0)))
++			return -EINVAL;
 +		uid = make_kuid(&init_user_ns, le32_to_cpu(request.v3.uid));
 +		package = request.v3.package;
 +	}
@@ -1172,28 +1850,41 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +			return -ENODATA;
 +		}
 +		if (legacy) {
-+			struct iorap2_legacy_size __user *reply = arg;
-+
-+			if (put_user(cpu_to_le64(size), &reply->total_bytes))
++			struct lb_app_preread_info_size __user *reply = arg;
+ 
+-	ret = misc_register(&iorap_misc);
++			if (put_user(size + sizeof(*reply), &reply->info_size))
 +				return -EFAULT;
 +		} else {
 +			request.v3.total_bytes = cpu_to_le64(size);
 +			if (copy_to_user(arg, &request.v3, IORAP2_SIZE_BYTES))
 +				return -EFAULT;
 +		}
++		client->key.uid = uid;
++		strscpy(client->key.package, package, sizeof(client->key.package));
 +		client->legacy = legacy;
 +		client->generation = record->generation;
- 		return 0;
- 	}
-+	capacity = legacy ? request.old.total_bytes : request.v3.total_bytes;
-+	if (!size || client->generation != record->generation || le64_to_cpu(capacity) != size)
++		return 0;
++	}
++	if (!size || client->generation != record->generation ||
++	    !iorap2_key_matches(&client->key, uid, package))
 +		return -EAGAIN;
-+	if (legacy)
-+		ret = iorap2_copy_legacy(record, arg);
-+	else
++	if (legacy) {
++		size_t cap = request.old.file_info_buf_size;
+ 
+-	if (ret) {
+-		pr_err("failed to register /dev/iorap_dev: %d\n", ret);
++		if (cap != size && cap != size + sizeof(struct lb_app_preread_info_size))
++			return -EAGAIN;
++		ret = copy_to_user(arg, record->legacy.wire, size) ? -EFAULT : 0;
++	} else {
++		capacity = request.v3.total_bytes;
++		if (le64_to_cpu(capacity) != size)
++			return -EAGAIN;
 +		ret = copy_to_user(arg, record->wire, size) ? -EFAULT : 0;
++	}
 +	if (ret)
-+		return ret;
+ 		return ret;
 +	client->generation = 0;
 +	iorap2_served++;
 +	if (legacy)
@@ -1202,20 +1893,12 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		served_v3++;
 +	return 0;
 +}
- 
--	case LB_GET_PREREAD_SIZE:
--	case LB_GET_PREREAD_INFO: {
--		struct lb_preread_hdr hdr;
++
 +static long iorap2_ioctl(struct file *file, unsigned int cmd, unsigned long param)
 +{
 +	void __user *arg = (void __user *)param;
 +	int ret;
- 
--		if (!uarg)
--			return -EINVAL;
--		if (copy_from_user(&hdr, uarg, sizeof(hdr)))
--			return -EFAULT;
--		/* No recorded preread profile yet; iorapd skips cleanly. */
++
 +	if (!iorap2_authorized())
 +		return -EACCES;
 +	if (cmd == IORAP2_V3_GET_VERSION)
@@ -1225,10 +1908,23 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +		return ret;
 +	if (!enabled) {
 +		mutex_unlock(&iorap2_ioctl_lock);
- 		return -ENODATA;
- 	}
--
++		return -ENODATA;
++	}
 +	switch (cmd) {
++	case LB_GET_APP_NAMES:
++		ret = mi_lb_dealwith_get_app_names(arg);
++		break;
++#ifndef MODULE
++	case LB_PTE_SNAPSHOT:
++	case LB_PTE_PREREAD:
++	case LB_PTE_STOP:
++	case LB_PTE_INTERRUPT:
++		ret = mi_lb_hot_cmd(cmd, arg);
++		break;
++	case LB_PREREAD:
++		ret = mi_lb_dealwith_preread_cmd(arg);
++		break;
++#endif
 +	case IORAP2_V3_START:
 +	case IORAP2_V3_CANCEL:
 +	case IORAP2_V3_CLEAR:
@@ -1241,36 +1937,18 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	case IORAP2_V3_GET_RECORD:
 +		ret = iorap2_query(file->private_data, cmd, arg);
 +		break;
- 	default:
--		return -ENOTTY;
++	default:
 +		ret = -ENOTTY;
 +		break;
  	}
 +	mutex_unlock(&iorap2_ioctl_lock);
 +	return ret;
- }
- 
--static const struct file_operations iorap_fops = {
--	.owner		= THIS_MODULE,
--	.open		= iorap_open,
--	.release	= iorap_release,
--	.read		= iorap_read,
--	.write		= iorap_write,
--	.poll		= iorap_poll,
--	.unlocked_ioctl	= iorap_ioctl,
--	.compat_ioctl	= iorap_ioctl,
--	.llseek		= noop_llseek,
--};
++}
++
 +static int iorap2_open(struct inode *inode, struct file *file)
 +{
 +	struct iorap2_client *client;
- 
--static struct miscdevice iorap_misc = {
--	.minor	= MISC_DYNAMIC_MINOR,
--	.name	= "iorap_dev",
--	.fops	= &iorap_fops,
--	.mode	= 0660,
--};
++
 +	if (!iorap2_authorized())
 +		return -EACCES;
 +	client = kzalloc(sizeof(*client), GFP_KERNEL);
@@ -1279,18 +1957,13 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	file->private_data = client;
 +	return 0;
 +}
- 
--static int __init xiaomi_iorap_init(void)
++
 +static int iorap2_release(struct inode *inode, struct file *file)
- {
--	int ret;
++{
 +	kfree(file->private_data);
 +	return 0;
 +}
- 
--	BUILD_BUG_ON(LB_GET_VERSION != 0x80044c14U);
--	BUILD_BUG_ON(LB_GET_PREREAD_SIZE != 0xc1084c07U);
--	BUILD_BUG_ON(LB_GET_PREREAD_INFO != 0xc1084c08U);
++
 +static const struct file_operations iorap2_fops = {
 +	.owner = THIS_MODULE,
 +	.open = iorap2_open,
@@ -1301,19 +1974,14 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +#endif
 +	.llseek = noop_llseek,
 +};
- 
--	ret = misc_register(&iorap_misc);
++
 +static struct miscdevice iorap2_device = {
 +	.minor = MISC_DYNAMIC_MINOR,
-+	.name = "iorap_dev",
++	.name = LB_DEV_NAME,
 +	.fops = &iorap2_fops,
 +	.mode = 0660,
 +};
- 
--	if (ret) {
--		pr_err("failed to register /dev/iorap_dev: %d\n", ret);
--		return ret;
--	}
++
 +static int iorap2_show(struct seq_file *m, void *unused)
 +{
 +	seq_puts(m, "iorap version: 3.0.0\n");
@@ -1329,6 +1997,10 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +	seq_printf(m, "start_errors=%llu timed=%u\n", start_errors, READ_ONCE(timed));
 +	seq_printf(m, "queries=%llu misses=%llu served=%llu v3=%llu legacy=%llu\n",
 +		   queries, misses, iorap2_served, served_v3, served_legacy);
++#ifndef MODULE
++	seq_printf(m, "mi_lb_pte snapshots=%llu hot=%llu replays=%llu requested=%llu cancelled=%llu\n",
++		   mi_snapshots, mi_hot_pages, mi_replays, mi_requested, mi_cancelled);
++#endif
 +	seq_printf(m, "background_ra=%u reductions=%lld\n",
 +		   READ_ONCE(background_ra), atomic64_read(&ra_reductions));
 +	mutex_unlock(&iorap2_ioctl_lock);
@@ -1408,12 +2080,21 @@ index 8624d85a672ab2e38b365258c95ceca05718a9b2..2453253fe813b18d0d1b72be97903415
 +module_init(iorap2_init);
 +module_exit(iorap2_exit);
  MODULE_LICENSE("GPL");
-+MODULE_DESCRIPTION("Rothko HyperOS IORap2 V3 launch recorder");
++MODULE_DESCRIPTION("Rothko HyperOS IORap2 MiCode and V3 launch recorder");
 diff --git a/drivers/misc/xiaomi_nodes/xiaomi_metis.c b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
-index 5137437a725cd2dbf35910f4e835733dc735b3d8..2c829f591a765dd02f881c775d1383f990938502 100644
+index 5137437a725cd2dbf35910f4e835733dc735b3d8..c6394f8a9127ad8fd26972dd52a06a3c21e61719 100644
 --- a/drivers/misc/xiaomi_nodes/xiaomi_metis.c
 +++ b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
-@@ -135,10 +135,10 @@ module_param(mi_async_binder_link_enable, uint, 0664);
+@@ -36,6 +36,8 @@
+ #include <linux/cred.h>
+ #include <linux/errno.h>
+ #include <linux/fs.h>
++#include <linux/sched/task.h>
++#include <linux/cred.h>
+ #include <linux/ioctl.h>
+ #include <linux/kernel.h>
+ #include <linux/miscdevice.h>
+@@ -135,10 +137,10 @@ module_param(mi_async_binder_link_enable, uint, 0664);
  static unsigned int is_break_enable;
  module_param(is_break_enable, uint, 0664);
  
@@ -1426,6 +2107,474 @@ index 5137437a725cd2dbf35910f4e835733dc735b3d8..2c829f591a765dd02f881c775d1383f9
  module_param(trace_motion_event, uint, 0664);
  
  static int cold_start_app_tgid;
+@@ -235,7 +237,7 @@ static int metis_vip_task_update(struct task_struct *p, u64 bits, u64 mask)
+ 
+ static void metis_vip_expiry_workfn(struct work_struct *work)
+ {
+-	unsigned long now = jiffies, next = ULONG_MAX;
++	unsigned long now = jiffies, next = now + MAX_JIFFY_OFFSET;
+ 	struct pid *pid;
+ 	struct task_struct *p;
+ 	u64 bits;
+@@ -656,7 +658,7 @@ out:
+ 
+ static void metis_fboost_workfn(struct work_struct *work)
+ {
+-	unsigned long now = jiffies, next = ULONG_MAX;
++	unsigned long now = jiffies, next = now + MAX_JIFFY_OFFSET;
+ 	bool any = false;
+ 	int i;
+ 
+@@ -818,13 +820,14 @@ static void metis_hook_boost_task(struct task_struct *p, u64 bits,
+ 	struct metis_hook_boost *e;
+ 	struct task_struct *extra = NULL, *put_old = NULL;
+ 	u64 clear_old = 0;
+-	unsigned long flags, expires, next = ULONG_MAX;
++	unsigned long flags, expires, next, now;
+ 	int i, slot = -1;
+ 
+ 	if (!p || !bits || (READ_ONCE(p->flags) & PF_KTHREAD))
+ 		return;
+ 	metis_vip_task_update(p, bits, bits);
+ 	expires = jiffies + delta;
++	next = expires;
+ 	get_task_struct(p);
+ 	extra = p;
+ 
+@@ -898,9 +901,9 @@ out:
+ 			metis_vip_task_update(put_old, 0, clear_old);
+ 		put_task_struct(put_old);
+ 	}
+-	if (next != ULONG_MAX)
+-		mod_delayed_work(system_wq, &metis_hook_expiry_work,
+-				 time_after(next, jiffies) ? next - jiffies : 1);
++	now = jiffies;
++	mod_delayed_work(system_wq, &metis_hook_expiry_work,
++			 time_after(next, now) ? next - now : 1);
+ }
+ 
+ static void metis_hook_release_lock(void *lock)
+@@ -941,11 +944,12 @@ static void metis_hook_expiry_workfn(struct work_struct *work)
+ 	for (;;) {
+ 		struct task_struct *clear_task = NULL, *put_waiter = NULL;
+ 		u64 clear_bits = 0;
+-		unsigned long flags, now, next = ULONG_MAX;
++		unsigned long flags, now, next;
+ 		int i;
+ 
+ 		spin_lock_irqsave(&metis_hook_lock, flags);
+ 		now = jiffies;
++		next = now + MAX_JIFFY_OFFSET;
+ 		for (i = 0; i < METIS_HOOK_BOOST_SLOTS; i++) {
+ 			struct metis_hook_boost *e = &metis_boosts[i];
+ 
+@@ -984,11 +988,11 @@ static void metis_hook_expiry_workfn(struct work_struct *work)
+ 		}
+ 		if (!clear_task && !put_waiter) {
+ 			spin_unlock_irqrestore(&metis_hook_lock, flags);
+-			if (next != ULONG_MAX)
++			if (next != now + MAX_JIFFY_OFFSET)
+ 				mod_delayed_work(system_wq,
+ 						 &metis_hook_expiry_work,
+-						 time_after(next, jiffies) ?
+-						 next - jiffies : 1);
++						 time_after(next, now) ?
++						 next - now : 1);
+ 			return;
+ 		}
+ 		spin_unlock_irqrestore(&metis_hook_lock, flags);
+@@ -1099,29 +1103,79 @@ static void metis_futex_clear_owner_art_mutex(int tid)
+ }
+ 
+ /* ---- Binder hooks (stock do_set_binder_vip @ 0x954) ---- */
++/* MiCode bixi-v-oss binder_prio. Apply a short METIS hint only, leaving
++ * Binder's node inheritance, scheduler policy and priority restore intact.
++ */
++static bool binder_prio = true;
++module_param(binder_prio, bool, 0644);
++static atomic64_t mi_binder_matches = ATOMIC64_INIT(0);
++
++static bool mi_ui_binder(struct task_struct *caller, struct task_struct *target)
++{
++	char name[TASK_COMM_LEN], leader[TASK_COMM_LEN], dest[TASK_COMM_LEN];
++	unsigned int policy = READ_ONCE(caller->policy);
++	unsigned int uid;
++
++	if (!READ_ONCE(binder_prio) || (policy != SCHED_FIFO && policy != SCHED_RR))
++		return false;
++	uid = __kuid_val(task_uid(caller));
++	if (uid != 1000 && uid != 1003 && uid != 1047 && uid % 100000 < 10000)
++		return false;
++	rcu_read_lock();
++	get_task_comm(leader, caller->group_leader);
++	get_task_comm(dest, target->group_leader);
++	rcu_read_unlock();
++	get_task_comm(name, caller);
++	if (!strcmp(name, "RenderThread") && !strcmp(dest, "surfaceflinger"))
++		return !strcmp(leader, "com.miui.home") || !strcmp(leader, ".globallauncher") ||
++		       !strcmp(leader, "ndroid.systemui");
++	if (!strcmp(leader, "surfaceflinger") && !strcmp(name, "passBlur"))
++		return uid == 1000 || uid == 1003;
++	if (!strcmp(leader, "cameraserver") && str_has_prefix(name, "C3Dev-") &&
++	    strstr(name, "-ReqQ"))
++		return uid == 1047;
++	return caller->pid == caller->tgid &&
++	       (!strcmp(name, "com.miui.home") || !strcmp(name, "ndroid.systemui") ||
++		!strcmp(name, "surfaceflinger") || !strcmp(name, "cameraserver") ||
++		!strcmp(name, "rsonalassistant") || !strcmp(name, ".globallauncher"));
++}
++
+ static void metis_binder_set_priority_hook(void *ignore,
+ 					   struct binder_transaction *t,
+ 					   struct task_struct *task)
+ {
+-	struct task_struct *caller;
++	struct task_struct *caller = NULL;
+ 
+ 	if (!t || !task || !READ_ONCE(mi_fboost_enable))
+ 		return;
+-	caller = (t->from && t->from->task) ? t->from->task : current;
+-	if (t->flags & TF_ONE_WAY) {
+-		if (!metis_async_link_enabled())
++	spin_lock(&t->lock);
++	if (t->from && t->from->task) {
++		caller = t->from->task;
++		get_task_struct(caller);
++	}
++	spin_unlock(&t->lock);
++	if (!caller) {
++		if (!(t->flags & TF_ONE_WAY))
+ 			return;
+-		if (READ_ONCE(metis_vip(caller)) & METIS_VIP_ASYNC_BINDER)
++		caller = current;
++		get_task_struct(caller);
++	}
++	if (t->flags & TF_ONE_WAY) {
++		if (metis_async_link_enabled() &&
++		    (READ_ONCE(metis_vip(caller)) & METIS_VIP_ASYNC_BINDER))
+ 			metis_hook_boost_task(task, METIS_VIP_BINDER,
+-					      METIS_BINDER_ASYNC_JIFFIES,
+-					      NULL);
+-		return;
++					      METIS_BINDER_ASYNC_JIFFIES, NULL);
++	} else if (metis_link_boost_enabled()) {
++		if (metis_vip_task_generic(caller)) {
++			metis_hook_boost_task(task, METIS_VIP_BINDER,
++					      METIS_BINDER_SYNC_JIFFIES, NULL);
++		} else if (mi_ui_binder(caller, task)) {
++			atomic64_inc(&mi_binder_matches);
++			metis_hook_boost_task(task, METIS_VIP_BINDER,
++					      msecs_to_jiffies(16), NULL);
++		}
+ 	}
+-	if (!metis_link_boost_enabled())
+-		return;
+-	if (metis_vip_task_generic(caller))
+-		metis_hook_boost_task(task, METIS_VIP_BINDER,
+-				      METIS_BINDER_SYNC_JIFFIES, NULL);
++	put_task_struct(caller);
+ }
+ 
+ static void metis_binder_restore_priority_hook(void *ignore,
+diff --git a/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c b/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c
+index 1c305f9d88886d45164a1c09836016d9adcabfc2..e788a13830836cdc369c89427f6c9da36002b3c9 100644
+--- a/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c
++++ b/drivers/misc/xiaomi_nodes/xiaomi_proc_nodes.c
+@@ -1,33 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-/*
+- * Xiaomi HyperOS userspace proc-node compatibility for Linux 6.18 (rothko).
+- *
+- * Exposes the two write-only compatibility nodes that HyperOS userspace
+- * touches during every gesture / power-hint event but that have no kernel
+- * consumer in this GKI-based 6.18 tree:
+- *
+- *   /proc/mi_mem_engine/scene_tid
+- *       system_server's UnfairMemoryAllocationStubImpl (doBoostSceneMemBegin /
+- *       doBoostSceneMemEnd) opens this with FileWriter and writes the scene
+- *       thread ids.  On rothko 6.18 there is no mi_mem_engine driver, so the
+- *       only observed effect of the missing node is a 560-entry storm of
+- *       java.io.FileNotFoundException / ErrnoException(ENOENT) stack traces.
+- *
+- *   /proc/touch_boost/force_stop_boost
+- *       libPowerHal opens this to issue the "force stop touch boost" hint.
+- *       There is no in-kernel touch-boost state on this tree either (the
+- *       touch_boost daemon runs in userspace), so accepting and discarding
+- *       the hint changes no performance behaviour; it only removes the
+- *       repeated "Could not open ... error : 2" lines.
+- *
+- * Both nodes validate the user buffer with copy_from_user() and discard it.
+- * Reads return EOF.  No scheduler, thermal or display state is modified.
+- *
+- * /proc/perfmgr_sbe/sbe_ioctl is intentionally NOT provided: logcat shows it
+- * is only existence-probed by apps, and offering a stub would invite unknown
+- * ioctl traffic with no ABI evidence.
+- */
+-
++/* HyperOS scene hints, based on MiCode bixi-v-oss mi_mem_engine/unfairmem.c. */
+ #define pr_fmt(fmt) "xiaomi-proc-nodes: " fmt
+ 
+ #include <linux/errno.h>
+@@ -39,6 +11,7 @@
+ #include <linux/types.h>
+ #include <linux/uaccess.h>
+ 
++#if !IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST)
+ #define SINK_BUFSZ 64U
+ 
+ /*
+@@ -75,66 +48,207 @@ static const struct proc_ops sink_proc_ops = {
+ 	.proc_lseek	= noop_llseek,
+ };
+ 
+-static struct proc_dir_entry *mi_mem_engine_dir;
+-static struct proc_dir_entry *touch_boost_dir;
++#endif
+ 
+-static int __init xiaomi_proc_nodes_init(void)
++/* A short scene references pid objects, never a recycled numeric tid. */
++#include <linux/cred.h>
++#include <linux/mm.h>
++#include <linux/jiffies.h>
++#include <linux/ktime.h>
++#include <linux/pid.h>
++#include <linux/rothko_os4.h>
++#include <linux/sched/signal.h>
++#include <linux/seq_file.h>
++#include <linux/spinlock.h>
++
++#define MI_SCENE_TIDS 4
++static DEFINE_SPINLOCK(mi_scene_lock);
++static struct pid *mi_threads[MI_SCENE_TIDS], *mi_sf;
++static unsigned int mi_scene;
++static u64 mi_until;
++static bool scene_boost = true;
++static atomic64_t scene_hits = ATOMIC64_INIT(0);
++module_param(scene_boost, bool, 0644);
++static int mi_get_hits(char *buf, const struct kernel_param *kp)
+ {
+-	mi_mem_engine_dir = proc_mkdir("mi_mem_engine", NULL);
+-	if (!mi_mem_engine_dir) {
+-		pr_err("failed to create /proc/mi_mem_engine\n");
+-		return -ENOMEM;
++	return scnprintf(buf, PAGE_SIZE, "%lld\\n", atomic64_read(&scene_hits));
++}
++static const struct kernel_param_ops mi_hit_ops = { .get = mi_get_hits };
++module_param_cb(scene_hits, &mi_hit_ops, NULL, 0444);
++
++#ifdef CONFIG_ROTHKO_XIAOMI_PROC_NODES
++bool rothko_scene_active(void)
++{
++	bool hit = false;
++	unsigned long flags;
++	int i;
++
++	if (likely(READ_ONCE(mi_scene) != 1) || !READ_ONCE(scene_boost) ||
++	    !spin_trylock_irqsave(&mi_scene_lock, flags))
++		return false;
++	if (mi_scene == 1) {
++		if (ktime_get_boottime_ns() >= mi_until) {
++			WRITE_ONCE(mi_scene, 0);
++		} else {
++			hit = task_pid(current) == mi_sf;
++			for (i = 0; i < MI_SCENE_TIDS && !hit; i++)
++				hit = task_pid(current) == mi_threads[i];
++			if (hit)
++				atomic64_inc(&scene_hits);
++		}
+ 	}
++	spin_unlock_irqrestore(&mi_scene_lock, flags);
++	return hit;
++}
+ 
+-	if (!proc_create("scene_tid", 0666, mi_mem_engine_dir,
+-			 &sink_proc_ops)) {
+-		pr_err("failed to create /proc/mi_mem_engine/scene_tid\n");
+-		remove_proc_entry("mi_mem_engine", NULL);
+-		mi_mem_engine_dir = NULL;
+-		return -ENOMEM;
++#endif
++
++static bool mi_allowed(void)
++{
++	return uid_eq(current_euid(), GLOBAL_ROOT_UID) ||
++	       uid_eq(current_euid(), KUIDT_INIT(1000));
++}
++
++static int mi_scene_show(struct seq_file *m, void *unused)
++{
++	unsigned long flags;
++	int i, scene, ids[MI_SCENE_TIDS + 1];
++
++	if (!mi_allowed())
++		return -EACCES;
++	spin_lock_irqsave(&mi_scene_lock, flags);
++	scene = ktime_get_boottime_ns() < mi_until ? mi_scene : 0;
++	for (i = 0; i < MI_SCENE_TIDS; i++)
++		ids[i] = pid_vnr(mi_threads[i]);
++	ids[i] = pid_vnr(mi_sf);
++	spin_unlock_irqrestore(&mi_scene_lock, flags);
++	if (m->private) {
++		seq_printf(m, "surfaceflinger PID :\n%d \n", ids[MI_SCENE_TIDS]);
++	} else {
++		seq_printf(m, "BOOST_SCENE: %d\n5 PID Array:\n", scene);
++		if (scene == 1)
++			for (i = 0; i < ARRAY_SIZE(ids); i++)
++				if (ids[i])
++					seq_printf(m, "%d ", ids[i]);
++		seq_putc(m, '\n');
+ 	}
++	return 0;
++}
+ 
+-#if !IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST)
+-		touch_boost_dir = proc_mkdir("touch_boost", NULL);
+-		if (!touch_boost_dir) {
+-			pr_err("failed to create /proc/touch_boost\n");
+-			remove_proc_entry("scene_tid", mi_mem_engine_dir);
+-			remove_proc_entry("mi_mem_engine", NULL);
+-			mi_mem_engine_dir = NULL;
+-			return -ENOMEM;
+-		}
++static int mi_scene_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, mi_scene_show, pde_data(inode));
++}
+ 
+-		if (!proc_create("force_stop_boost", 0666, touch_boost_dir,
+-				 &sink_proc_ops)) {
+-			pr_err("failed to create /proc/touch_boost/force_stop_boost\n");
+-			remove_proc_entry("touch_boost", NULL);
+-			touch_boost_dir = NULL;
+-			remove_proc_entry("scene_tid", mi_mem_engine_dir);
+-			remove_proc_entry("mi_mem_engine", NULL);
+-			mi_mem_engine_dir = NULL;
+-			return -ENOMEM;
+-		}
++static ssize_t mi_scene_write(struct file *file, const char __user *user,
++			      size_t count, loff_t *pos)
++{
++	struct pid *new[MI_SCENE_TIDS] = {};
++	struct seq_file *seq = file->private_data;
++	char buf[128], *cursor = buf, *word;
++	int nr = 0, i, values[1 + MI_SCENE_TIDS] = {};
++	unsigned long flags;
++
++	if (!mi_allowed())
++		return -EPERM;
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, user, count))
++		return -EFAULT;
++	if (memchr(buf, 0, count))
++		return -EINVAL;
++	buf[count] = 0;
++	while ((word = strsep(&cursor, " \t\r\n"))) {
++		if (!*word)
++			continue;
++		if (nr == ARRAY_SIZE(values) || kstrtoint(word, 10, &values[nr]))
++			return -EINVAL;
++		nr++;
++	}
++	if (!nr)
++		return -EINVAL;
++	if (seq->private) {
++		struct pid *sf;
++
++		if (nr != 1 || values[0] < -1)
++			return -EINVAL;
++		sf = values[0] > 0 ? find_get_pid(values[0]) : NULL;
++		if (values[0] > 0 && !sf)
++			return -ESRCH;
++		spin_lock_irqsave(&mi_scene_lock, flags);
++		swap(mi_sf, sf);
++		spin_unlock_irqrestore(&mi_scene_lock, flags);
++		put_pid(sf);
++		return count;
++	}
++	if (values[0] < 0 || values[0] > 2 || (values[0] == 1 && nr == 1))
++		return -EINVAL;
++	if (values[0] == 1) {
++		for (i = 1; i < nr; i++)
++			if (values[i] > 0)
++				new[i - 1] = find_get_pid(values[i]);
++	}
++	spin_lock_irqsave(&mi_scene_lock, flags);
++	for (i = 0; i < MI_SCENE_TIDS; i++)
++		swap(mi_threads[i], new[i]);
++	mi_until = ktime_get_boottime_ns() + NSEC_PER_SEC;
++	WRITE_ONCE(mi_scene, values[0]);
++	spin_unlock_irqrestore(&mi_scene_lock, flags);
++	for (i = 0; i < MI_SCENE_TIDS; i++)
++		put_pid(new[i]);
++	return count;
++}
+ 
+-#endif
++static const struct proc_ops mi_scene_ops = {
++	.proc_open = mi_scene_open,
++	.proc_read = seq_read,
++	.proc_write = mi_scene_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static struct proc_dir_entry *mi_mem_engine_dir, *touch_boost_dir;
+ 
+-	pr_info("registered /proc/mi_mem_engine/scene_tid%s\n",
+-		IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST) ? "" :
+-		" and /proc/touch_boost/force_stop_boost");
++static int __init xiaomi_proc_nodes_init(void)
++{
++	struct proc_dir_entry *scene, *sf;
++
++	mi_mem_engine_dir = proc_mkdir("mi_mem_engine", NULL);
++	if (!mi_mem_engine_dir)
++		return -ENOMEM;
++	scene = proc_create("scene_tid", 0660, mi_mem_engine_dir, &mi_scene_ops);
++	sf = proc_create_data("sf_pid", 0660, mi_mem_engine_dir,
++			      &mi_scene_ops, &mi_sf);
++	if (!scene || !sf)
++		goto fail;
++	proc_set_user(scene, KUIDT_INIT(1000), KGIDT_INIT(1000));
++	proc_set_user(sf, KUIDT_INIT(1000), KGIDT_INIT(1000));
++#if !IS_ENABLED(CONFIG_ROTHKO_TOUCH_BOOST)
++	touch_boost_dir = proc_mkdir("touch_boost", NULL);
++	if (!touch_boost_dir ||
++	    !proc_create("force_stop_boost", 0666, touch_boost_dir, &sink_proc_ops)) {
++		proc_remove(touch_boost_dir);
++		goto fail;
++	}
++#endif
+ 	return 0;
++fail:
++	proc_remove(mi_mem_engine_dir);
++	return -ENOMEM;
+ }
+ 
+ static void __exit xiaomi_proc_nodes_exit(void)
+ {
+-	if (touch_boost_dir) {
+-		remove_proc_entry("force_stop_boost", touch_boost_dir);
+-		remove_proc_entry("touch_boost", NULL);
+-	}
+-	remove_proc_entry("scene_tid", mi_mem_engine_dir);
+-	remove_proc_entry("mi_mem_engine", NULL);
++	int i;
++
++	proc_remove(touch_boost_dir);
++	proc_remove(mi_mem_engine_dir);
++	for (i = 0; i < MI_SCENE_TIDS; i++)
++		put_pid(mi_threads[i]);
++	put_pid(mi_sf);
+ }
+ 
+ module_init(xiaomi_proc_nodes_init);
+ module_exit(xiaomi_proc_nodes_exit);
+-
+-MODULE_DESCRIPTION("Xiaomi HyperOS write-only /proc compatibility nodes");
++MODULE_DESCRIPTION("Xiaomi scene allocation hints and HyperOS proc nodes");
+ MODULE_LICENSE("GPL");
 diff --git a/drivers/power/supply/rothko_pd_cp.c b/drivers/power/supply/rothko_pd_cp.c
 index 7f3710e09667819becd1566dcafb135552b8b869..5aff8d0495d3626836d9ffe011bb6ec560ef945e 100644
 --- a/drivers/power/supply/rothko_pd_cp.c
@@ -1599,6 +2748,74 @@ index 19a03bf4301d8087949cb28966b35d3d51542639..bae3356df2c97da926e2d3e77ca22cfc
  #endif
  		if (!is_rd_overutilized(this_rq()->rd)) {
  			new_cpu = find_energy_efficient_cpu(p, prev_cpu, sync);
+diff --git a/lib/lz4/Makefile b/lib/lz4/Makefile
+index 5b42242afaa20deb165d8a2f0b1c0c842dfcdc39..b6ca46680fc33f06acbd82451955a147255f8ec0 100644
+--- a/lib/lz4/Makefile
++++ b/lib/lz4/Makefile
+@@ -4,3 +4,6 @@ ccflags-y += -O3
+ obj-$(CONFIG_LZ4_COMPRESS) += lz4_compress.o
+ obj-$(CONFIG_LZ4HC_COMPRESS) += lz4hc_compress.o
+ obj-$(CONFIG_LZ4_DECOMPRESS) += lz4_decompress.o
++ifeq ($(CONFIG_ARM64)$(CONFIG_KERNEL_MODE_NEON)$(CONFIG_LZ4_DECOMPRESS),yyy)
++obj-$(CONFIG_ROTHKO_XIAOMI_NODES) += mi_lz4_copy.o
++endif
+diff --git a/lib/lz4/lz4_decompress.c b/lib/lz4/lz4_decompress.c
+index 3a2cd9acada4a09ef70a344090d48167c46088a1..b3a8350c30a8b66256285b34d4f70961ff5431a6 100644
+--- a/lib/lz4/lz4_decompress.c
++++ b/lib/lz4/lz4_decompress.c
+@@ -39,6 +39,35 @@
+ #include <linux/kernel.h>
+ #include <linux/unaligned.h>
+ 
++#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON) && \
++	defined(CONFIG_ROTHKO_XIAOMI_NODES) && !defined(STATIC) && !defined(MODULE)
++#include <linux/sched.h>
++#include <asm/simd.h>
++#define ROTHKO_MI_LZ4
++static bool mi_lz4asm = true;
++module_param(mi_lz4asm, bool, 0644);
++extern void rothko_mi_lz4_copy(BYTE *dst, const BYTE *match, size_t count);
++
++/* Only enter SIMD for long, fully checked matches, outside early boot.
++ * No speculative overcopy or change to the LZ4 token parser.
++ */
++static noinline bool mi_lz4_long_match(BYTE *dst, const BYTE *match, size_t length)
++{
++	size_t n = length & ~(size_t)31;
++
++	if (!READ_ONCE(mi_lz4asm) || system_state != SYSTEM_RUNNING ||
++	    !may_use_simd() || !cpu_has_neon() || test_thread_flag(TIF_KERNEL_FPSTATE))
++		return false;
++	scoped_ksimd() {
++		rothko_mi_lz4_copy(dst, match, n);
++	}
++	for (; n < length; n++)
++		dst[n] = match[n];
++	return true;
++}
++#endif
++
++
+ /*-*****************************
+  *	Decompression functions
+  *******************************/
+@@ -374,6 +403,16 @@ _copy_match:
+ 			continue;
+ 		}
+ 
++#ifdef ROTHKO_MI_LZ4
++		if (safeDecode && !partialDecoding && dict == noDict &&
++		    length >= 512 && offset >= 32 &&
++		    length + LASTLITERALS <= (size_t)(oend - op) &&
++		    ((uptrval)iend <= (uptrval)dst || (uptrval)oend <= (uptrval)src) &&
++		    mi_lz4_long_match(op, match, length)) {
++			op += length;
++			continue;
++		}
++#endif
+ 		/* copy match within block */
+ 		cpy = op + length;
+ 
 diff --git a/scripts/setlocalversion b/scripts/setlocalversion
 index d18586c39a89fa203e90116930f3d7dc6baaec42..4c5547bb70128cfc14316e4d1455ed8ef13c2324 100755
 --- a/scripts/setlocalversion

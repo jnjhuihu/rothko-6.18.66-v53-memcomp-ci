@@ -18,6 +18,8 @@
 #include <linux/stddef.h>
 #include <linux/mm.h>
 #include <linux/rothko_os4.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
 #include <linux/highmem.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
@@ -4308,6 +4310,15 @@ retry:
 check_alloc_wmark:
 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
 		trace_android_vh_get_page_wmark(alloc_flags, &mark);
+#ifdef CONFIG_ROTHKO_XIAOMI_PROC_NODES
+		if (!order && (alloc_flags & ALLOC_WMARK_MASK) == ALLOC_WMARK_LOW &&
+		    mark == low_wmark_pages(zone) && rothko_scene_active()) {
+			unsigned long floor = min_wmark_pages(zone);
+
+			if (mark > floor)
+				mark -= min(mark / 4, mark - floor);
+		}
+#endif
 		if (!zone_watermark_fast(zone, order, mark,
 				       ac->highest_zoneidx, alloc_flags,
 				       gfp_mask)) {
@@ -7005,8 +7016,12 @@ static void setup_per_zone_lowmem_reserve(void)
 	calculate_totalreserve_pages();
 }
 
+static unsigned int mi_extra_kb;
+
 static void __setup_per_zone_wmarks(void)
 {
+	unsigned long extra = READ_ONCE(mi_extra_kb) >> (PAGE_SHIFT - 10);
+	unsigned long total = max(1UL, totalram_pages());
 	unsigned long pages_min = min_free_kbytes >> (PAGE_SHIFT - 10);
 	unsigned long lowmem_pages = 0;
 	struct zone *zone;
@@ -7057,7 +7072,10 @@ static void __setup_per_zone_wmarks(void)
 				      watermark_scale_factor, 10000));
 
 		zone->watermark_boost = 0;
-		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
+		zone->_watermark[WMARK_LOW] = min_wmark_pages(zone) + tmp;
+		if (extra)
+			zone->_watermark[WMARK_LOW] +=
+				div64_ul((u64)extra * zone_managed_pages(zone), total);
 		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
 		trace_mm_setup_per_zone_wmarks(zone);
@@ -7151,6 +7169,64 @@ int __meminit init_per_zone_wmark_min(void)
 	return 0;
 }
 postcore_initcall(init_per_zone_wmark_min)
+
+#ifdef CONFIG_ROTHKO_XIAOMI_NODES
+/* Keep the core allocator's MIN, scale and reserve accounting authoritative. */
+static ssize_t extra_free_kbytes_show(struct kobject *k, struct kobj_attribute *a,
+				      char *buf)
+{
+	return sysfs_emit(buf, "min_free_kbytes: %d  watermark_scale_factor: %d extra_free_kbytes: %u\n",
+			  READ_ONCE(min_free_kbytes), READ_ONCE(watermark_scale_factor),
+			  READ_ONCE(mi_extra_kb));
+}
+
+static ssize_t extra_free_kbytes_store(struct kobject *k, struct kobj_attribute *a,
+				       const char *buf, size_t len)
+{
+	char input[80], *p = input, *token;
+	int n = 0, v[3], kb;
+	unsigned long cap = min_t(unsigned long, 262144,
+				  (totalram_pages() >> 5) << (PAGE_SHIFT - 10));
+
+	if (!len || len >= sizeof(input) || memchr(buf, 0, len))
+		return -EINVAL;
+	memcpy(input, buf, len);
+	input[len] = 0;
+	while ((token = strsep(&p, " \t\r\n"))) {
+		if (!*token)
+			continue;
+		if (n == 3 || kstrtoint(token, 10, &v[n]))
+			return -EINVAL;
+		n++;
+	}
+	if (n != 1 && n != 3)
+		return -EINVAL;
+	/* Triple writes contain snapshots of the other two VM sysctls. */
+	if (n == 3 && ((v[0] != -1 && v[0] != READ_ONCE(min_free_kbytes)) ||
+		       (v[1] != -1 && v[1] != READ_ONCE(watermark_scale_factor))))
+		return -EAGAIN;
+	kb = v[n - 1];
+	if (kb < 0 || kb > cap)
+		return -ERANGE;
+	if (xchg(&mi_extra_kb, (unsigned int)kb) != kb)
+		setup_per_zone_wmarks();
+	return len;
+}
+
+static struct kobj_attribute mi_extra_attr = __ATTR_RW(extra_free_kbytes);
+static struct attribute *mi_wmark_attrs[] = { &mi_extra_attr.attr, NULL };
+static const struct attribute_group mi_wmark_group = {
+	.name = "mi_wmark",
+	.attrs = mi_wmark_attrs,
+};
+
+static int __init mi_wmark_init(void)
+{
+	return sysfs_create_group(kernel_kobj, &mi_wmark_group);
+}
+late_initcall(mi_wmark_init);
+#endif
+
 
 /*
  * min_free_kbytes_sysctl_handler - just a wrapper around proc_dointvec() so

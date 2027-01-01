@@ -5,6 +5,9 @@
 #include <linux/types.h>
 
 struct task_struct;
+#ifdef CONFIG_ROTHKO_XIAOMI_PROC_NODES
+bool rothko_scene_active(void);
+#endif
 struct readahead_control;
 
 #ifdef CONFIG_ROTHKO_IORAP

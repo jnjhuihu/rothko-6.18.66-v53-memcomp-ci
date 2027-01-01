@@ -27,6 +27,7 @@
 #ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
 #include <linux/cred.h>
 #include <linux/hash.h>
+#include <linux/workqueue.h>
 #endif
 #include <linux/vmstat.h>
 #include <linux/file.h>
@@ -5516,6 +5517,116 @@ static int isolate_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 	return 0;
 }
 
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+/* MiCode mi_async_reclaim, limited to the second MGLRU pass. Transfer
+ * one existing isolation reference, never borrow bits from folio flags.
+ */
+static struct workqueue_struct *mi_retry_wq;
+static atomic_t mi_retry_busy = ATOMIC_INIT(0);
+static struct folio *mi_retry_folio;
+static struct mem_cgroup *mi_retry_cg;
+static bool mi_retry_enabled = true;
+static atomic64_t mi_retry_queued, mi_retry_removed, mi_retry_returned;
+
+static bool mi_retry_cold(struct folio *f)
+{
+	return !folio_test_large(f) && folio_is_file_lru(f) && !folio_test_anon(f) &&
+	       !folio_test_swapcache(f) && !folio_test_dirty(f) && !folio_test_writeback(f) &&
+	       !folio_test_active(f) && !folio_test_referenced(f) && !folio_test_workingset(f) &&
+	       !folio_test_private(f) && !folio_mapped(f) && !folio_contain_hwpoisoned_page(f) &&
+	       folio_evictable(f);
+}
+
+static bool mi_retry_allowed(struct mem_cgroup *cg)
+{
+	return cg && mem_cgroup_online(cg) && !mem_cgroup_below_min(NULL, cg) &&
+	       !mem_cgroup_below_low(NULL, cg);
+}
+
+static void mi_retry_worker(struct work_struct *work)
+{
+	struct folio *f = mi_retry_folio;
+	struct mem_cgroup *cg = mi_retry_cg;
+	bool removed = false;
+	unsigned int flags = memalloc_noreclaim_save();
+
+	if (READ_ONCE(mi_retry_enabled) && mi_retry_allowed(cg) && folio_trylock(f)) {
+		struct address_space *mapping = folio_mapping(f);
+
+		if (mapping && mi_retry_cold(f) && folio_memcg(f) == cg)
+			removed = remove_mapping(mapping, f) != 0;
+		folio_unlock(f);
+	}
+	if (removed) {
+		atomic64_inc(&mi_retry_removed);
+		folio_put(f);
+	} else {
+		atomic64_inc(&mi_retry_returned);
+		folio_putback_lru(f);
+	}
+	mem_cgroup_put(cg);
+	memalloc_noreclaim_restore(flags);
+	atomic_set_release(&mi_retry_busy, 0);
+}
+
+static DECLARE_DELAYED_WORK(mi_retry_work, mi_retry_worker);
+
+static bool mi_retry_locked(struct folio *f, struct mem_cgroup *cg,
+			    struct scan_control *sc)
+{
+	struct workqueue_struct *wq = smp_load_acquire(&mi_retry_wq);
+	struct list_head *prev;
+
+	if (!wq || !READ_ONCE(mi_retry_enabled) || !folio_test_locked(f) ||
+	    sc->order || sc->target_mem_cgroup || sc->proactive || sc->hibernation_mode ||
+	    sc->priority < DEF_PRIORITY - 2 || (sc->gfp_mask & GFP_KERNEL) != GFP_KERNEL ||
+	    sc->memcg_low_reclaim || sc->memcg_full_walk || !current->mm ||
+	    (current->flags & (PF_KTHREAD | PF_EXITING)) || !mi_retry_cold(f) ||
+	    !mi_retry_allowed(cg) || (sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC)) ||
+	    atomic_cmpxchg_acquire(&mi_retry_busy, 0, 1))
+		return false;
+	if (!mem_cgroup_tryget_online(cg))
+		goto failed;
+	prev = f->lru.prev;
+	list_del_init(&f->lru);
+	mi_retry_folio = f;
+	mi_retry_cg = cg;
+	if (queue_delayed_work(wq, &mi_retry_work, 1)) {
+		atomic64_inc(&mi_retry_queued);
+		return true;
+	}
+	list_add(&f->lru, prev);
+	mem_cgroup_put(cg);
+failed:
+	atomic_set_release(&mi_retry_busy, 0);
+	return false;
+}
+
+static ssize_t mi_async_reclaim_show(struct kobject *k, struct kobj_attribute *a,
+				     char *buf)
+{
+	return sysfs_emit(buf, "enabled=%u ready=%u busy=%d queued=%lld removed=%lld returned=%lld\n",
+			  (unsigned int)READ_ONCE(mi_retry_enabled),
+			  (unsigned int)!!smp_load_acquire(&mi_retry_wq),
+			  atomic_read(&mi_retry_busy), atomic64_read(&mi_retry_queued),
+			  atomic64_read(&mi_retry_removed), atomic64_read(&mi_retry_returned));
+}
+
+static ssize_t mi_async_reclaim_store(struct kobject *k, struct kobj_attribute *a,
+				      const char *buf, size_t len)
+{
+	bool enable;
+
+	if (kstrtobool(buf, &enable))
+		return -EINVAL;
+	if (enable && !smp_load_acquire(&mi_retry_wq))
+		return -ENODEV;
+	WRITE_ONCE(mi_retry_enabled, enable);
+	return len;
+}
+static struct kobj_attribute mi_async_reclaim_attr = __ATTR_RW(mi_async_reclaim);
+#endif
+
 static int evict_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 			struct scan_control *sc, int swappiness)
 {
@@ -5567,6 +5678,10 @@ retry:
 		if (!folio_evictable(folio))
 			continue;
 
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+		if (skip_retry && type == LRU_GEN_FILE && mi_retry_locked(folio, memcg, sc))
+			continue;
+#endif
 		/* retry folios that may have missed folio_rotate_reclaimable() */
 		if (!skip_retry && !folio_test_active(folio) && !folio_mapped(folio) &&
 		    !folio_test_dirty(folio) && !folio_test_writeback(folio)) {
@@ -5795,6 +5910,245 @@ check_abort:
 	return nr_to_scan < 0;
 }
 
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+/*
+ * Inspired by the kshrink_slabd experiment in Melt (marble v5.3).
+ * Never bypass shrink_slab() via a global hook. Only a non-root MGLRU
+ * tail scan after the allocator's page target has already been met may
+ * move to the worker. Do not borrow the caller's scan_control or credit
+ * pages reclaimed later to the allocation currently in progress.
+ */
+#define ROTHKO_SLAB_SLOW_NS	(1ULL * NSEC_PER_MSEC)
+#define ROTHKO_SLAB_HOT_NS	(1000ULL * NSEC_PER_MSEC)
+
+struct rothko_slab_sample {
+	atomic64_t calls;
+	atomic64_t ns;
+	atomic64_t slow;
+};
+
+struct rothko_slab_job {
+	struct mem_cgroup *memcg;
+	gfp_t gfp;
+	int nid;
+	int priority;
+	u64 queued_at;
+};
+
+static struct rothko_slab_sample rothko_root_sample, rothko_group_sample;
+static struct rothko_slab_sample rothko_tail_sample, rothko_work_sample;
+static struct workqueue_struct *rothko_slab_wq;
+static DEFINE_SPINLOCK(rothko_slab_lock);
+static struct rothko_slab_job rothko_slab_job;
+static bool rothko_slab_busy;
+static unsigned int rothko_slab_mode __read_mostly = 1;
+static u64 rothko_slab_hot_until;
+static atomic64_t rothko_slab_eligible = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_queued = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_fallback = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_skipped = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_wait_ns = ATOMIC64_INIT(0);
+static atomic64_t rothko_slab_pages = ATOMIC64_INIT(0);
+
+static void rothko_slab_record(struct rothko_slab_sample *s, u64 elapsed)
+{
+	atomic64_inc(&s->calls);
+	atomic64_add(elapsed, &s->ns);
+	if (elapsed >= ROTHKO_SLAB_SLOW_NS)
+		atomic64_inc(&s->slow);
+}
+
+static bool rothko_slab_direct(struct scan_control *sc)
+{
+	return !sc->target_mem_cgroup && !sc->proactive &&
+	       !sc->hibernation_mode && current->mm &&
+	       !(current->flags & (PF_KTHREAD | PF_EXITING));
+}
+
+static bool rothko_slab_tail(struct scan_control *sc, struct mem_cgroup *memcg)
+{
+	return memcg && !mem_cgroup_is_root(memcg) &&
+	       sc->nr_to_reclaim && sc->nr_reclaimed >= sc->nr_to_reclaim &&
+	       !sc->order && sc->priority >= DEF_PRIORITY - 2 &&
+	       !sc->memcg_low_reclaim && !sc->memcg_full_walk &&
+	       !sc->compaction_ready && !sc->file_is_tiny &&
+	       (sc->gfp_mask & GFP_KERNEL) == GFP_KERNEL &&
+	       !(sc->gfp_mask & (__GFP_NOFAIL | __GFP_HIGH | __GFP_MEMALLOC |
+				 __GFP_NORETRY | __GFP_RETRY_MAYFAIL)) &&
+	       !fatal_signal_pending(current) && !tsk_is_oom_victim(current) &&
+	       mem_cgroup_online(memcg) && !mem_cgroup_below_min(NULL, memcg) &&
+	       !mem_cgroup_below_low(NULL, memcg);
+}
+
+static void rothko_slab_worker(struct work_struct *work)
+{
+	const struct rothko_slab_job job = rothko_slab_job;
+	struct reclaim_state rs = {};
+	unsigned int flags;
+	u64 start = ktime_get_ns();
+
+	atomic64_add(start - job.queued_at, &rothko_slab_wait_ns);
+	if (node_online(job.nid) && mem_cgroup_online(job.memcg) &&
+	    !mem_cgroup_below_min(NULL, job.memcg) &&
+	    !mem_cgroup_below_low(NULL, job.memcg)) {
+		fs_reclaim_acquire(job.gfp);
+		flags = memalloc_noreclaim_save();
+		set_task_reclaim_state(current, &rs);
+		shrink_slab(job.gfp, job.nid, job.memcg, job.priority);
+		set_task_reclaim_state(current, NULL);
+		memalloc_noreclaim_restore(flags);
+		fs_reclaim_release(job.gfp);
+		atomic64_add(rs.reclaimed, &rothko_slab_pages);
+		rothko_slab_record(&rothko_work_sample, ktime_get_ns() - start);
+	} else {
+		atomic64_inc(&rothko_slab_skipped);
+	}
+	mem_cgroup_put(job.memcg);
+	spin_lock(&rothko_slab_lock);
+	WRITE_ONCE(rothko_slab_busy, false);
+	spin_unlock(&rothko_slab_lock);
+}
+
+static DECLARE_WORK(rothko_slab_work, rothko_slab_worker);
+
+/* A single outstanding job. A failed submission always runs inline. */
+static bool rothko_slab_submit(struct scan_control *sc, int nid,
+			       struct mem_cgroup *memcg, u64 now)
+{
+	struct workqueue_struct *wq = smp_load_acquire(&rothko_slab_wq);
+	bool queued = false, put = false;
+
+	if (!wq || !spin_trylock(&rothko_slab_lock)) {
+		atomic64_inc(&rothko_slab_fallback);
+		return false;
+	}
+	if (!rothko_slab_mode || (rothko_slab_mode == 1 &&
+				  now >= rothko_slab_hot_until))
+		goto out;
+	if (rothko_slab_busy || !mem_cgroup_tryget_online(memcg))
+		goto fallback;
+
+	rothko_slab_job = (struct rothko_slab_job) {
+		.gfp = sc->gfp_mask, .nid = nid, .priority = sc->priority,
+		.memcg = memcg, .queued_at = now,
+	};
+	WRITE_ONCE(rothko_slab_busy, true);
+	queued = queue_work(wq, &rothko_slab_work);
+	if (queued) {
+		rothko_slab_hot_until = 0;
+		atomic64_inc(&rothko_slab_queued);
+		goto out;
+	}
+	WRITE_ONCE(rothko_slab_busy, false);
+	put = true;
+fallback:
+	atomic64_inc(&rothko_slab_fallback);
+out:
+	spin_unlock(&rothko_slab_lock);
+	if (put)
+		mem_cgroup_put(memcg);
+	return queued;
+}
+
+static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
+				     struct mem_cgroup *memcg)
+{
+	bool tail;
+	u64 start, end;
+
+	if (!rothko_slab_direct(sc)) {
+		shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
+		return;
+	}
+	tail = rothko_slab_tail(sc, memcg);
+	if (tail) {
+		atomic64_inc(&rothko_slab_eligible);
+		if (rothko_slab_submit(sc, nid, memcg, ktime_get_ns()))
+			return;
+	}
+	start = ktime_get_ns();
+	shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
+	end = ktime_get_ns();
+	rothko_slab_record(&rothko_group_sample, end - start);
+	if (!tail)
+		return;
+	rothko_slab_record(&rothko_tail_sample, end - start);
+	/* One slow eligible sample permits at most one subsequent job. */
+	if (end - start >= ROTHKO_SLAB_SLOW_NS && spin_trylock(&rothko_slab_lock)) {
+		if (rothko_slab_mode == 1)
+			rothko_slab_hot_until = end + ROTHKO_SLAB_HOT_NS;
+		spin_unlock(&rothko_slab_lock);
+	}
+}
+
+static ssize_t slab_async_mode_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(rothko_slab_mode));
+}
+
+static ssize_t slab_async_mode_store(struct kobject *kobj,
+				     struct kobj_attribute *attr,
+				     const char *buf, size_t len)
+{
+	unsigned int mode;
+
+	if (kstrtouint(buf, 10, &mode) || mode > 2)
+		return -EINVAL;
+	if (mode && !smp_load_acquire(&rothko_slab_wq))
+		return -ENODEV;
+	spin_lock(&rothko_slab_lock);
+	WRITE_ONCE(rothko_slab_mode, mode);
+	rothko_slab_hot_until = 0;
+	spin_unlock(&rothko_slab_lock);
+	return len;
+}
+
+static ssize_t slab_async_stats_show(struct kobject *kobj,
+				     struct kobj_attribute *attr, char *buf)
+{
+#define SLAB_COUNT(x) ((long long)atomic64_read(&(x)))
+#define SLAB_SAMPLE(x) SLAB_COUNT(x.calls), SLAB_COUNT(x.ns), SLAB_COUNT(x.slow)
+	return sysfs_emit(buf,
+		"mode=%u ready=%u inflight=%u root_calls=%lld root_ns=%lld root_slow=%lld "
+		"group_calls=%lld group_ns=%lld group_slow=%lld "
+		"tail_calls=%lld tail_ns=%lld tail_slow=%lld eligible=%lld "
+		"queued=%lld fallback=%lld skipped=%lld wait_ns=%lld "
+		"done=%lld work_ns=%lld work_slow=%lld pages=%lld\n",
+		READ_ONCE(rothko_slab_mode),
+		(unsigned int)!!smp_load_acquire(&rothko_slab_wq),
+		(unsigned int)READ_ONCE(rothko_slab_busy),
+		SLAB_SAMPLE(rothko_root_sample), SLAB_SAMPLE(rothko_group_sample),
+		SLAB_SAMPLE(rothko_tail_sample), SLAB_COUNT(rothko_slab_eligible),
+		SLAB_COUNT(rothko_slab_queued), SLAB_COUNT(rothko_slab_fallback),
+		SLAB_COUNT(rothko_slab_skipped), SLAB_COUNT(rothko_slab_wait_ns),
+		SLAB_SAMPLE(rothko_work_sample), SLAB_COUNT(rothko_slab_pages));
+#undef SLAB_SAMPLE
+#undef SLAB_COUNT
+}
+
+static struct kobj_attribute slab_async_mode_attr = __ATTR_RW(slab_async_mode);
+static struct kobj_attribute slab_async_stats_attr = __ATTR_RO(slab_async_stats);
+
+static void __init rothko_slab_init(void)
+{
+	struct workqueue_struct *wq;
+
+	wq = alloc_ordered_workqueue("rothko_slab", WQ_MEM_RECLAIM);
+	if (!wq) {
+		WRITE_ONCE(rothko_slab_mode, 0);
+		return;
+	}
+	smp_store_release(&rothko_slab_wq, wq);
+}
+#else
+static void rothko_shrink_group_slab(struct scan_control *sc, int nid,
+				     struct mem_cgroup *memcg)
+{
+	shrink_slab(sc->gfp_mask, nid, memcg, sc->priority);
+}
+#endif
+
 static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 {
 	bool success;
@@ -5823,7 +6177,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 
 	success = try_to_shrink_lruvec(lruvec, sc);
 
-	shrink_slab(sc->gfp_mask, pgdat->node_id, memcg, sc->priority);
+	rothko_shrink_group_slab(sc, pgdat->node_id, memcg);
 
 	if (!sc->proactive)
 		vmpressure(sc->gfp_mask, memcg, false, sc->nr_scanned - scanned,
@@ -5980,7 +6334,15 @@ static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *
 	if (mem_cgroup_disabled()) {
 		shrink_one(mem_cgroup_lruvec(NULL, pgdat), sc);
 	} else {
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+		bool measure = rothko_slab_direct(sc);
+		u64 start = measure ? ktime_get_ns() : 0;
+#endif
 		shrink_root_memcg_slab(sc->gfp_mask, pgdat->node_id, sc->priority);
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+		if (measure)
+			rothko_slab_record(&rothko_root_sample, ktime_get_ns() - start);
+#endif
 		if (sc->nr_reclaimed < sc->nr_to_reclaim)
 			shrink_many(pgdat, sc);
 	}
@@ -6396,6 +6758,9 @@ static struct kobj_attribute direct_reclaim_stats_attr =
 
 static struct attribute *lru_gen_attrs[] = {
 #ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	&mi_async_reclaim_attr.attr,
+	&slab_async_mode_attr.attr,
+	&slab_async_stats_attr.attr,
 	&direct_reclaim_stats_attr.attr,
 	&reclaim_window_stats_attr.attr,
 	&reclaim_ra_enabled_attr.attr,
@@ -6862,8 +7227,17 @@ static int __init init_lru_gen(void)
 	BUILD_BUG_ON(MIN_NR_GENS + 1 >= MAX_NR_GENS);
 	BUILD_BUG_ON(BIT(LRU_GEN_WIDTH) <= MAX_NR_GENS);
 
-	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group))
+	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group)) {
 		pr_err("lru_gen: failed to create sysfs group\n");
+		return 0;
+	}
+#ifdef CONFIG_ROTHKO_RECLAIM_MONITOR
+	rothko_slab_init();
+	smp_store_release(&mi_retry_wq,
+			  alloc_ordered_workqueue("mi_async_reclaim", WQ_MEM_RECLAIM));
+	if (!mi_retry_wq)
+		WRITE_ONCE(mi_retry_enabled, false);
+#endif
 
 	debugfs_create_file_aux_num("lru_gen", 0644, NULL, NULL, false,
 				    &lru_gen_rw_fops);
