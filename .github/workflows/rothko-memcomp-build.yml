@@ -41,7 +41,7 @@ on:
       jobs:
         description: "Parallel build jobs"
         required: false
-        default: "8"
+        default: "auto"
         type: string
       manifest_branch:
         description: "ACK kernel/manifest branch"
@@ -121,7 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum -c --quiet manifest.sha256
-          bash -n apply.sh && bash -n revert.sh
+          for script in apply.sh revert.sh fast-build.sh apply-and-build.sh; do bash -n "$script"; done
+          bash fast-build.sh --sync-jobs >/dev/null
           cmp workflow/rothko-memcomp-build.yml ../../.github/workflows/rothko-memcomp-build.yml
 
       - name: Environment info
@@ -151,7 +152,7 @@ jobs:
           docker-images: true
           swap-storage: true
 
-      - name: Prepare tool packages (repo, cpio, rsync, ccache, ...)
+      - name: Prepare tool packages (repo, cpio, rsync, ...)
         run: |
           set -euo pipefail
           df -h /
@@ -160,7 +161,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             git-core curl ca-certificates python3 cpio rsync \
             zip unzip bzip2 lz4 xz-utils patch bc flex bison libssl-dev libelf-dev \
-            ccache file
+            file
           # A recent repo launcher (Debian's package is often too old for 2026 manifests).
           mkdir -p "$HOME/bin"
           curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
@@ -174,26 +175,17 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE/ws/common"
           df -h /
 
-      - name: Cache ccache
-        uses: actions/cache@v6
-        with:
-          path: ~/.ccache
-          key: rothko-memcomp-ccache-${{ inputs.repo_ref || '64aa39ae' }}-${{ github.run_id }}
-          restore-keys: |
-            rothko-memcomp-ccache-${{ inputs.repo_ref || '64aa39ae' }}-
-            rothko-memcomp-ccache-
-
       - name: Sync Android ACK / Kleaf workspace
         env:
           REPO_MIRROR: ${{ inputs.repo_mirror || 'https://github.com/woaphone/android_kernel_xiaomi_rothko.git' }}
           REPO_REF: ${{ inputs.repo_ref || '639b72a303c2fed092eb1ba62f61312a04464573' }}
           MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'common-android17-6.18-lts' }}
           MANIFEST_FILE: ${{ inputs.manifest_file || '' }}
-          JOBS: ${{ inputs.jobs || '8' }}
+          JOBS: ${{ inputs.jobs || 'auto' }}
         run: |
           set -euo pipefail
-          export CCACHE_DIR="$HOME/.ccache"
-          mkdir -p "$HOME/bin" "$HOME/.ccache"
+          mkdir -p "$HOME/bin"
+          SYNC_JOBS=$(bash "$GITHUB_WORKSPACE/.ci/rothko-memcomp/fast-build.sh" --sync-jobs)
           W="${GITHUB_WORKSPACE}/ws"
           mkdir -p "$W"
           cd "$W"
@@ -240,7 +232,7 @@ jobs:
             echo "$actual" | tee "$GITHUB_WORKSPACE/common-head.txt"
           ) &
           src_pid=$!
-          repo sync -c --no-clone-bundle --no-tags --force-sync -j"${JOBS:-8}"
+          repo sync -c --no-clone-bundle --no-tags --force-sync -j"$SYNC_JOBS"
           wait "$src_pid"
           if [ -d common/.git ]; then git -C common rev-parse HEAD; fi
           date -u
@@ -289,6 +281,7 @@ jobs:
             bash "$DELIVERY/apply.sh" "$K"
           fi
           (cd "$K" && sha256sum -c --quiet "$DELIVERY/platform.sha256")
+          python3 "$DELIVERY/test-waiters.py" "$K"
           df -h /
 
       - name: Fetch extra firmware inputs
@@ -335,32 +328,14 @@ jobs:
 
       - name: Build //common:rothko_dist with Kleaf
         env:
-          JOBS: ${{ inputs.jobs || '8' }}
+          JOBS: ${{ inputs.jobs || 'auto' }}
           LTO: ${{ inputs.lto || 'none' }}
           DEFCONFIGS: ${{ inputs.defconfigs || '//common:rothko_pmsg_ksu_v33_defconfigs' }}
         run: |
           set -euo pipefail
           W="${GITHUB_WORKSPACE}/ws"
           OUT="$W/out/rothko/dist-6.18.70-kg6-memcomp"
-          cd "$W"
-          export CCACHE_DIR="$HOME/.ccache"
-          export USE_CCACHE=1
-          mkdir -p "$OUT"
-          OVERRIDE_ARGS=()
-          GBL_DIR="$W/build/kernel/kleaf/bzlmod/dev_fake_modules/gbl"
-          if [ -d "$GBL_DIR" ]; then
-            OVERRIDE_ARGS=(--override_module=gbl="$GBL_DIR")
-          else
-            echo "note: $GBL_DIR not present in this Kleaf version; building without --override_module=gbl"
-          fi
-          set +e
-          tools/bazel run --config=fast --jobs="${JOBS:-8}" --lto="${LTO:-none}" \
-            "${OVERRIDE_ARGS[@]}" \
-            --defconfig_fragment="${DEFCONFIGS:-//common:rothko_pmsg_ksu_v33_defconfigs}" \
-            //common:rothko_dist -- --destdir="$OUT" 2>&1 | tee "$GITHUB_WORKSPACE/kleaf-build.log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          exit "$rc"
+          bash "$GITHUB_WORKSPACE/.ci/rothko-memcomp/fast-build.sh" "$W" "$OUT"
         timeout-minutes: 420
 
       - name: Collect build outputs
@@ -403,7 +378,7 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/config-check.log" "$ART/" 2>/dev/null || true
           du -sh "$ART" || true
 
-      - name: Verify 0014 and prepare Image.lz4
+      - name: Verify 0015 and prepare Image.lz4
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/artifacts"
@@ -439,12 +414,12 @@ jobs:
           grep -aFq 'MML1 HWV: SMI0 PDCK follows mdp1_smi0' Image
           grep '^CONFIG_CMDLINE=' config.effective | grep -vF 'clk_ignore_unused'
           grep -Fx '# CONFIG_MTK_APUSYS_DEBUG is not set' config.effective
-          echo "Verified 0014 LZ4 round trip, hardware DONE, IORap2 and MML1"
-          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP CPU_IDLE_GOV_MENU ROTHKO_DYNAMIC_READAHEAD ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_METIS MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
+          echo "Verified 0015 waiter guards, LZ4 round trip, hardware DONE, IORap2 and MML1"
+          for option in ROTHKO_SC858X KSU ARM64_4K_PAGES MEMCOMP ROTHKO_IORAP CPU_IDLE_GOV_MENU ROTHKO_DYNAMIC_READAHEAD ROTHKO_OS4_RTG ROTHKO_MI_TRACE_MEM ROTHKO_METIS ROTHKO_TASK_TURBO MTK_FPSGO_V3 MTK_FPSGO_DDR_RESCUE_DEFAULT COMMON_CLK_MT6989_MDPSYS ANDROID_VENDOR_HOOKS; do
             grep -Fx "CONFIG_$option=y" config.effective
           done
-          printf '6.18.70-CLANNAD-20270101 / GKI / 0014\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=on\niorap_timed=on\ndynamic_readahead=on\nerofs_bypass=on\nspeed_touch=on\nrtg=on\ntrace_mem=on\nmenu_short=on\nplatform=639b72a303c2\n' >> build-info.txt
+          printf '6.18.70-CLANNAD-20270101 / GKI / 0015\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+          printf 'n12_aod_peak_exit=on\nreclaim_window_ms=48\nreclaim_ra=auto\nsddc_before_alloc=on\nmemcomp_default=lz4kds\niorap2=on\nbackground_ra=on\niorap_timed=on\ndynamic_readahead=on\nerofs_bypass=on\nspeed_touch=on\nrtg=on\ntrace_mem=on\nmenu_short=on\nplatform=639b72a303c2\ntask_turbo_waiter_guards=on\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS

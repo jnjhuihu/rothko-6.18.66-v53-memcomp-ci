@@ -3,11 +3,11 @@
 # command as the KG6 README. Run from the Kleaf workspace root.
 #
 # Usage:
-#   bash apply-and-build.sh /path/to/kleaf-workspace [dist-dir-name] [--clean]
+#   bash apply-and-build.sh /path/to/kleaf-workspace [dist-dir-name]
 #
 # Environment overrides:
 #   PATCH_MODE=overlay|patch    (default overlay)
-#   JOBS=8                      (default 8)
+#   JOBS=auto                   (or a positive integer)
 #   DEFCONFIGS=//common:rothko_pmsg_ksu_v33_defconfigs
 #   SKIP_APPLY=1                (only build)
 set -euo pipefail
@@ -15,8 +15,6 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 WS="${1:?usage: bash apply-and-build.sh /path/to/kleaf-workspace [dist-dir-name]}"
 DIST_NAME="${2:-dist-6.18.70-kg6-memcomp}"
-JOBS="${JOBS:-8}"
-DEFCONFIGS="${DEFCONFIGS:-//common:rothko_pmsg_ksu_v33_defconfigs}"
 PATCH_MODE="${PATCH_MODE:-overlay}"
 WS="$(cd "$WS" && pwd)"
 COMMON="$WS/common"
@@ -32,6 +30,7 @@ FWS=(
 	aw882xx_acf.bin
 	aw8697_haptic.bin
 	aw8697_rtp_1.bin
+	wifi.cfg txpowerctrl.cfg lib3a.ccu_dummy remoteproc_scp
 )
 missing=0
 for f in "${FWS[@]}"; do
@@ -50,11 +49,4 @@ if [ "${SKIP_APPLY:-0}" != "1" ]; then
 	fi
 fi
 
-# Confirm the merged config actually enables MEMCOMP after the build; the
-# Kleaf dist directory carries .config from the kernel build.
-OUT="$WS/out/rothko/$DIST_NAME"
-mkdir -p "$OUT"
-exec "$WS/tools/bazel" run --config=fast --jobs="$JOBS" --lto=none \
-	--override_module=gbl="$WS/build/kernel/kleaf/bzlmod/dev_fake_modules/gbl" \
-	--defconfig_fragment="$DEFCONFIGS" \
-	//common:rothko_dist -- --destdir="$OUT"
+exec bash "$HERE/fast-build.sh" "$WS" "$WS/out/rothko/$DIST_NAME"

@@ -11,6 +11,10 @@
 - 修正主充状态读取的返回值，保留主充和电量计的硬件终止语义。只有电量计为 100%、充电已关闭、系统供电通路和输入正常、保护策略允许，电池状态才将这次主动停充显示为已充满。停用分压充电设备不再覆盖主充在线状态。接近满电时使用剩余容量和满充容量改善整数换算，保持原有报满门槛。
 - 观察真实电池电流、主充 CHG_EN、系统 BUCK_EN、两路泵和温度，输入功率包含系统用电。检查满电重插、低于 100% 后补电以及电脑 USB 连接。遇到 cannot verify charge stop、异常发热或持续向满电电池充电时请拔线并回退。
 
+## 0015 锁等待队列修复
+
+Metis 与 Task Turbo 可以处理同一个读写信号量等待者。Task Turbo 现在检查前序回调设置的入队标志，避免重复插入。互斥锁和 futex 回调也保留前序回调的标志。保留两套调度功能、内核链表检查及原始版本号。CI 会使用实际回调源码检查两个执行顺序。
+
 ## 应用和构建
 
 在本目录运行以下检查。使用匹配的 Android 17 Kleaf 工作区，common 为上述干净源码，包含 11 份板级固件。默认使用覆盖方式，脚本会备份原始文件。也可在干净源码上用 PATCH_MODE=patch 构建。
@@ -20,6 +24,8 @@ sha256sum -c --quiet manifest.sha256
 bash apply.sh --check /path/to/ws/common
 bash apply-and-build.sh /path/to/ws
 ```
+
+首次构建后，在同一 Linux 工作区运行 `bash fast-build.sh /path/to/ws` 可复用 Kleaf 的 out/cache 并跳过同步、打补丁和清理。该命令只编译工作区内已经准备好的代码。修改交付补丁后请先将变更应用到 common。脚本自动设置 Bazel 和 Kbuild 并行度，也可以用 `JOBS=4 bash fast-build.sh /path/to/ws` 指定。切换编译配置或工具链后，请在干净的工作区验证正式镜像。GitHub 托管的全新运行器仍需从头编译。
 
 覆盖模式用 `bash revert.sh /path/to/ws/common` 还原。补丁模式在 common 目录中对同一组补丁执行 git apply -R。GitHub Actions 校验源码、配置、版本字符串和镜像压缩回读，然后交付 Image.lz4、校验值和构建信息。
 

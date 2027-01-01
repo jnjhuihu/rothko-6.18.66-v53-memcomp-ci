@@ -37,6 +37,7 @@ FRAGMENT="arch/arm64/configs/rothko_gki.fragment"
 [ -f "$OV/$FRAGMENT" ] || { echo "!! overlay incomplete: $OV/$FRAGMENT missing" >&2; exit 1; }
 
 PLATFORM="$HERE/patches/0014-clannad-platform.patch"
+PLATFORM_FIX="$HERE/patches/0015-task-turbo-waiter-guards.patch"
 command -v git >/dev/null 2>&1 || { echo "!! git required for MT6989 patch" >&2; exit 1; }
 
 # --- baseline sanity checks (do not abort on unrelated local commits) ---
@@ -95,6 +96,7 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
 		"$HERE/patches/0002-rothko-gki.patch"
 		"$HERE/patches/0011-rothko-device.patch"
 		"$PLATFORM"
+		"$PLATFORM_FIX"
 	)
 	git -C "$K" apply --check "${patches[@]}"
 	echo "git apply --check OK"
@@ -107,8 +109,8 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "patch" ]; then
 	exit 0
 fi
 
-# The platform patch is independent of every overlay path. Preflight first.
-git -C "$K" apply --check "$PLATFORM"
+# Both platform patches are disjoint from the overlay and each other. Preflight first.
+git -C "$K" apply --check "$PLATFORM" "$PLATFORM_FIX"
 # --- overlay mode: back up originals once (keep the true original) ---
 mkdir -p "$BK"
 while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
@@ -140,9 +142,9 @@ while IFS=$'\t' read -r rel kind orig_bytes new_bytes blob orig_sha; do
 done < <(tail -n +2 "$HERE/bugfix/manifest.tsv")
 
 echo
-git -C "$K" apply "$PLATFORM"
-printf '%s\n' 0014 > "$BK/platform-version"
-echo "Applied 0014 CLANNAD release, panel, schedutil and IORap2"
+git -C "$K" apply "$PLATFORM" "$PLATFORM_FIX"
+printf '%s\n' 0015 > "$BK/platform-version"
+echo "Applied 0014 CLANNAD release plus 0015 rwsem panic fix"
 echo "Applied memcomp overlay ($FRAGMENT)"
 echo "  + bugfix stage ($bf_count files: USB role/class, FT3683 edge/FOD, THN31 chip name, SOC limit)."
 echo "Originals are in $BK; revert with: bash \"$HERE/revert.sh\" \"$K\""

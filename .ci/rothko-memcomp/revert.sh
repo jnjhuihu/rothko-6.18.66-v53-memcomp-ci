@@ -13,10 +13,14 @@ BK="$K/.memcomp_backup"
 [ -d "$BK" ] || { echo "!! backup dir $BK not found; cannot revert" >&2; exit 1; }
 
 if [ -e "$BK/platform-version" ]; then
-	[ "$(cat "$BK/platform-version")" = 0014 ] || { echo "Unknown platform version" >&2; exit 1; }
-	PLATFORM="$HERE/patches/0014-clannad-platform.patch"
-	git -C "$K" apply -R --check "$PLATFORM"
-	git -C "$K" apply -R "$PLATFORM"
+	patches=("$HERE/patches/0014-clannad-platform.patch")
+	case "$(cat "$BK/platform-version")" in
+		0014) ;;
+		0015) patches+=("$HERE/patches/0015-task-turbo-waiter-guards.patch") ;;
+		*) echo "Unknown platform version" >&2; exit 1 ;;
+	esac
+	git -C "$K" apply -R --check "${patches[@]}"
+	git -C "$K" apply -R "${patches[@]}"
 	rm -f "$BK/platform-version"
 fi
 
