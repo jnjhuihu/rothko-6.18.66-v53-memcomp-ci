@@ -9,7 +9,8 @@ atomic64_t mi6_counts[MI6_EVENTS];
 bool mi6_scene = IS_ENABLED(CONFIG_ROTHKO_MI_MEM_ENGINE);
 bool mi6_exit = IS_ENABLED(CONFIG_ROTHKO_MI_PROC_EXIT);
 bool mi6_binder = IS_ENABLED(CONFIG_ROTHKO_MI_BINDER_PRIO);
-bool mi6_pool, mi6_retry;
+bool mi6_pool = IS_ENABLED(CONFIG_ROTHKO_MI_MEMPOOL);
+bool mi6_retry = IS_ENABLED(CONFIG_ROTHKO_MI_ASYNC_RECLAIM);
 
 #ifdef CONFIG_ROTHKO_MI_MEM_ENGINE
 module_param_named(mi_mem_engine, mi6_scene, bool, 0644);
@@ -19,6 +20,21 @@ module_param_named(mi_proc_exit, mi6_exit, bool, 0644);
 #endif
 #ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
 module_param_named(binder_prio, mi6_binder, bool, 0644);
+
+static int mi6_link_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int mode;
+	int ret = kstrtouint(val, 10, &mode);
+
+	return ret ? ret : mi6_metis_set_mode(mode);
+}
+
+static const struct kernel_param_ops mi6_link_ops = {
+	.set = mi6_link_set,
+	.get = param_get_uint,
+};
+module_param_cb(metis_link_mode, &mi6_link_ops, &mi6_metis_mode, 0644);
+MODULE_PARM_DESC(metis_link_mode, "Metis link gates: 0 off, 1 on, 2 follow last system requests");
 #endif
 #ifdef CONFIG_ROTHKO_MI_MEMPOOL
 static int mi6_pool_set(const char *value, const struct kernel_param *kp)
@@ -52,6 +68,7 @@ static int mi6_show(struct seq_file *m, void *data)
 		"retry_queued", "retry_completed", "retry_reclaimed", "retry_full",
 		"limit_updates", "boost_updates", "service_registrations",
 		"binder_graphics", "pool_graphics",
+		"reserve_pid_writes", "metis_gate_writes", "retry_rmap_busy",
 	};
 	unsigned int i;
 
@@ -59,6 +76,8 @@ static int mi6_show(struct seq_file *m, void *data)
 	for (i = 0; i < MI6_EVENTS; ++i)
 		seq_printf(m, "%s=%lld\n", names[i], atomic64_read(&mi6_counts[i]));
 #ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
+	seq_printf(m, "metis_link_mode=%u\nmetis_requested_mask=%u\n",
+		   READ_ONCE(mi6_metis_mode), mi6_metis_requested());
 	seq_printf(m, "allocator_ready=%d\ncomposer_ready=%d\nmali_ready=%d\n",
 		   !!mi6_id_get(&mi_ids[MI_GALLOC]), !!mi6_id_get(&mi_ids[MI_COMPOSER]),
 		   !!mi6_id_get(&mi_ids[MI_MALI]));

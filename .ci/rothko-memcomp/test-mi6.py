@@ -16,7 +16,8 @@ assert 'mi6_scene_mark(mark, min_wmark_pages(zone))' in rd(k/'mm/page_alloc.c')
 assert 'FREQ_QOS_MIN' not in rd(p/'mi_powersave.c')
 assert 'page_ref_freeze(page, 1)' in rd(p/'mi_mempool.c')
 assert 'sched_setscheduler_nocheck' not in fn(p/'xiaomi_metis.c','metis_binder_set_priority_hook')
-assert 'mi6_pool, mi6_retry;' in rd(p/'mi6.c')
+assert 'bool mi6_pool = IS_ENABLED(CONFIG_ROTHKO_MI_MEMPOOL);' in rd(p/'mi6.c')
+assert 'bool mi6_retry = IS_ENABLED(CONFIG_ROTHKO_MI_ASYNC_RECLAIM);' in rd(p/'mi6.c')
 assert 'bool mi_power_on = true;' in rd(p/'mi_powersave.c')
 c=r"""
 #undef NDEBUG

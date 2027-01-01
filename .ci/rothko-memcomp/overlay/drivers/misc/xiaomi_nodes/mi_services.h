@@ -118,12 +118,50 @@ static ssize_t pids_store(struct kobject *k, struct kobj_attribute *a,
 static struct kobj_attribute mi6_pids = __ATTR(pids, 0600, pids_show, pids_store);
 #endif
 
+/*
+ * Both graphics services use a multi-file writepid list. The first
+ * entry is /sys/kernel/reserve_pool/pid. Android stops on a failed
+ * write, before the role-specific registrations. The compatibility
+ * entry only acknowledges the child itself:
+ * a shared first entry cannot distinguish composer from allocator.
+ */
+static ssize_t mi6_reserve_store(struct kobject *k, struct kobj_attribute *a,
+				 const char *buf, size_t n)
+{
+	int nr;
+
+	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
+		return -EPERM;
+	if (!n || n > 16 || memchr(buf, 0, n) || kstrtoint(buf, 10, &nr) ||
+	    nr <= 0)
+		return -EINVAL;
+	if (nr != task_tgid_vnr(current))
+		return -EPERM;
+	mi6_count(MI6_RESERVE_PID);
+	return n;
+}
+
+static struct kobj_attribute mi6_reserve_pid =
+	__ATTR(pid, 0200, NULL, mi6_reserve_store);
+
+static struct attribute *mi6_reserve_attrs[] = {
+	&mi6_reserve_pid.attr,
+	NULL,
+};
+
+static const struct attribute_group mi6_reserve_group = {
+	.name = "reserve_pool",
+	.attrs = mi6_reserve_attrs,
+};
+
 static int __init mi6_service_init(void)
 {
+	struct kernfs_node *existing;
 #ifdef CONFIG_ROTHKO_MI_MEMPOOL
 	struct kobject *obj;
 	int ret;
 #endif
+
 #ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
 	if (!register_sysctl("binder_prio", mi6_services))
 		return -ENOMEM;
@@ -138,6 +176,14 @@ static int __init mi6_service_init(void)
 		return ret;
 	}
 #endif
-	return 0;
+	/* Keep the vendor path distinct from mi_mempool/pids. Never take
+	 * ownership of an existing reserve driver or allocate a second pool.
+	 */
+	existing = sysfs_get_dirent(kernel_kobj->sd, mi6_reserve_group.name);
+	if (existing) {
+		sysfs_put(existing);
+		return 0;
+	}
+	return sysfs_create_group(kernel_kobj, &mi6_reserve_group);
 }
 late_initcall(mi6_service_init);

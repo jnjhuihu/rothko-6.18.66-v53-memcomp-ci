@@ -1121,6 +1121,8 @@ static enum folio_references folio_check_references(struct folio *folio,
 	 */
 	if (referenced_ptes == -1) {
 #ifdef CONFIG_ROTHKO_MI_ASYNC_RECLAIM
+		if (READ_ONCE(mi6_retry) && current != READ_ONCE(mi_retry_task))
+			mi6_count(MI6_RETRY_BUSY_MAP);
 		if (mi_retry_eligible(folio, sc))
 			return FOLIOREF_MI_RETRY;
 #endif

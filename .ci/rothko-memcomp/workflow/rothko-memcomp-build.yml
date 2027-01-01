@@ -290,6 +290,7 @@ jobs:
           python3 "$DELIVERY/test-iorap.py" "$K"
           CC=clang python3 "$DELIVERY/test-mi6.py" "$K"
           CC=clang python3 "$DELIVERY/test-graphics.py" "$K"
+          CC=clang python3 "$DELIVERY/test-mi6-link.py" "$K"
           df -h /
 
       - name: Fetch extra firmware inputs
@@ -406,13 +407,13 @@ jobs:
           fi
           grep -aFq 'aliases=%lld deltas=%lld errors=%lld' Image
           grep -aFq 'lz4kd-scomp' Image
-          for mark in 'gallocator_pid' 'composer_pid' 'arm_mali_pid' 'pool_allocator_ready=' 'mi6_status' 'watermark_hits' 'mi_mempool' 'mi_proc_exit' 'binder_prio' 'kshrink_lruvecd' 'limit_buf' 'read_cuts=' 'mi_mapcount_thres' 'extra_free_kbytes' 'kshrink_slabd' 'iorap_dev' 'lb:g_manager' 'hot_collect' 'fg_file_scan_threshold:'; do
+          for mark in 'reserve_pool' 'reserve_pid_writes' 'metis_link_mode' 'metis_requested_mask=' 'metis_gate_writes' 'retry_rmap_busy' 'gallocator_pid' 'composer_pid' 'arm_mali_pid' 'pool_allocator_ready=' 'mi6_status' 'watermark_hits' 'mi_mempool' 'mi_proc_exit' 'binder_prio' 'kshrink_lruvecd' 'limit_buf' 'read_cuts=' 'mi_mapcount_thres' 'extra_free_kbytes' 'kshrink_slabd' 'iorap_dev' 'lb:g_manager' 'hot_collect' 'fg_file_scan_threshold:'; do
             grep -aFq "$mark" Image || { echo "Missing built-in marker $mark"; exit 1; }
           done
           grep -aFq 'hw_done=%d hw_status=%d full_online=%d' Image
           grep -aFq 'irq_affinity_fail=%lld input_events=%lld fpsgo_cb=%lld' Image
           printf '6.18.70-CLANNAD-20270101 / GKI / WOA KG6\ncommit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
-          printf 'woa=639b72a303c2\nmemcomp_default=lz4kds\ntouch_boost=woa\niorap=MiCode_tanzanite_iorap2\nports=dynamic_readahead,mi_rmap_efficiency,mi_wmark,kshrink_slabd,iorap2,mi_reclaim\nmi6=mi_mem_engine,mi_proc_exit,mi_mempool,binder_prio,mi_async_reclaim,powersave\ngraphics=dash-w-oss\nack=01-06\nscheduler=woa_with_waiter_fix_and_mi6_binder\ndevice_fixes=on\n' >> build-info.txt
+          printf 'woa=639b72a303c2\nmemcomp_default=lz4kds\ntouch_boost=woa\niorap=MiCode_tanzanite_iorap2\nports=dynamic_readahead,mi_rmap_efficiency,mi_wmark,kshrink_slabd,iorap2,mi_reclaim\nmi6=mi_mem_engine,mi_proc_exit,mi_mempool,binder_prio,mi_async_reclaim,powersave\ngraphics=dash-w-oss+reserve_pid\nmi6_defaults=pool,retry,metis_link_mode_1\nack=01-06\nscheduler=woa_with_waiter_fix_and_mi6_binder\ndevice_fixes=on\n' >> build-info.txt
           mkdir -p ../lz4-only
           cp Image.lz4 build-info.txt config.effective ../lz4-only/
           grep -F '  Image.lz4' SHA256SUMS > ../lz4-only/SHA256SUMS
