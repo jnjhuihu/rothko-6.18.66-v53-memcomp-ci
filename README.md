@@ -15,6 +15,8 @@ This branch builds on e6de7339bac41cf23c2c1d02231c240850d2cd5d. The fifth patch 
 | mi_async_reclaim | off | Retry at most 256 pending clean, small file folios after rmap contention, with reference checks and no swap, writeback, private flags or recursion. |
 | powersave | enabled with no limit | One maximum QoS request per affected CPU policy. The vendor percentage chooses a descending frequency-table rank. Boost suspends only this driver's ceilings. |
 
+The dash-w-oss graphics extension reads the three privileged init registrations under /proc/sys/binder_prio (gallocator_pid, composer_pid and arm_mali_pid). It also accepts the vendor graphics allocator's separate /sys/kernel/mi_mempool/pids registration. The latter is a KG6 compatibility addition based on the init interface. Live PID references prevent new tasks from inheriting a role after numeric PID reuse. The allocator route may accept a non-real-time sender. This still only requests a Metis hint. No raw task IDs appear in the status counters. No camera file-control feature is included.
+
 Read /proc/mi6_status and /sys/module/mi6/parameters for aggregate counters and the first five switches. /sys/powersave contains enable, limit_buf and boost. A limit string consists of pairs such as cpu0 90 cpu4 85 cpu7 100. The lowest requested ceiling in a shared policy wins. The reset keyword removes the ceilings. The device's thermal policy remains authoritative. The counters measure operations, not speedups. Enable experimental paths individually after verifying the running build.
 
 ## Built-in source ports

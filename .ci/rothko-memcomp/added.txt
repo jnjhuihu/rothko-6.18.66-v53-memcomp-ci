@@ -35,6 +35,7 @@ drivers/misc/xiaomi_nodes/mi6.c
 drivers/misc/xiaomi_nodes/mi_mempool.c
 drivers/misc/xiaomi_nodes/mi_powersave.c
 drivers/misc/xiaomi_nodes/mi_proc_exit.c
+drivers/misc/xiaomi_nodes/mi_services.h
 drivers/misc/xiaomi_nodes/unfairmem.c
 include/linux/lz4kd.h
 include/linux/memcomp.h

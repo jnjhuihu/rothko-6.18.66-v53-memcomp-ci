@@ -16,7 +16,7 @@ index 274fde5b54168390b5fc93d434986785c7afbe36..d446031a884cdf933980f5e5b990ed2b
 +CONFIG_ROTHKO_MI_ASYNC_RECLAIM=y
 +CONFIG_ROTHKO_MI_POWERSAVE=y
 diff --git a/drivers/misc/xiaomi_nodes/Kconfig b/drivers/misc/xiaomi_nodes/Kconfig
-index 9bf76a7375b34bbdd8e01c79c29957fc110615ac..98a8239b855db97c962cae078fa9c95118aaeab2 100644
+index 9bf76a7375b34bbdd8e01c79c29957fc110615ac..918937bbada7b5485a848dc62639b744abafddf1 100644
 --- a/drivers/misc/xiaomi_nodes/Kconfig
 +++ b/drivers/misc/xiaomi_nodes/Kconfig
 @@ -30,11 +30,35 @@ config ROTHKO_XIAOMI_PROC_NODES
@@ -50,7 +50,7 @@ index 9bf76a7375b34bbdd8e01c79c29957fc110615ac..98a8239b855db97c962cae078fa9c951
 +
 +config ROTHKO_MI_BINDER_PRIO
 +	bool "MiCode Binder animation priority via Metis"
-+	depends on ROTHKO_MI6 && ROTHKO_METIS=y
++	depends on ROTHKO_MI6 && ROTHKO_METIS=y && SYSCTL
 +
 +config ROTHKO_MI_ASYNC_RECLAIM
 +	bool "MiCode bounded asynchronous rmap retry"
@@ -85,10 +85,10 @@ index fb056438b189e8a01a9d7414cf84f9a6ab67cac8..9a84ff26ebbed83aaa84c9a386fdc5b7
 +obj-$(CONFIG_ROTHKO_MI_POWERSAVE) += mi_powersave.o
 diff --git a/drivers/misc/xiaomi_nodes/mi6.c b/drivers/misc/xiaomi_nodes/mi6.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..55e17bcbbe6bfdafe1abbe8f69dacc414cdf206d
+index 0000000000000000000000000000000000000000..8a7580f6df1606f26857c743519be4dfe3b59356
 --- /dev/null
 +++ b/drivers/misc/xiaomi_nodes/mi6.c
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,77 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Aggregate KG6 counters only. No task identifiers, application names or paths. */
 +#include <linux/module.h>
@@ -131,19 +131,32 @@ index 0000000000000000000000000000000000000000..55e17bcbbe6bfdafe1abbe8f69dacc41
 +module_param_named(mi_async_reclaim, mi6_retry, bool, 0644);
 +#endif
 +
++#if defined(CONFIG_ROTHKO_MI_BINDER_PRIO) || defined(CONFIG_ROTHKO_MI_MEMPOOL)
++#include "mi_services.h"
++#endif
++
 +static int mi6_show(struct seq_file *m, void *data)
 +{
 +	static const char * const names[] = {
 +		"scene_start", "watermark_hits", "exit_nice", "binder_hints",
 +		"pool_refill", "pool_hits", "pool_drain", "pool_pages",
 +		"retry_queued", "retry_completed", "retry_reclaimed", "retry_full",
-+		"limit_updates", "boost_updates",
++		"limit_updates", "boost_updates", "service_registrations",
++		"binder_graphics", "pool_graphics",
 +	};
 +	unsigned int i;
 +
 +	BUILD_BUG_ON(ARRAY_SIZE(names) != MI6_EVENTS);
 +	for (i = 0; i < MI6_EVENTS; ++i)
 +		seq_printf(m, "%s=%lld\n", names[i], atomic64_read(&mi6_counts[i]));
++#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
++	seq_printf(m, "allocator_ready=%d\ncomposer_ready=%d\nmali_ready=%d\n",
++		   !!mi6_id_get(&mi_ids[MI_GALLOC]), !!mi6_id_get(&mi_ids[MI_COMPOSER]),
++		   !!mi6_id_get(&mi_ids[MI_MALI]));
++#endif
++#ifdef CONFIG_ROTHKO_MI_MEMPOOL
++	seq_printf(m, "pool_allocator_ready=%d\n", !!mi6_id_get(&mi_ids[MI_POOL_ALLOC]));
++#endif
 +	return 0;
 +}
 +
@@ -155,10 +168,10 @@ index 0000000000000000000000000000000000000000..55e17bcbbe6bfdafe1abbe8f69dacc41
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/misc/xiaomi_nodes/mi_mempool.c b/drivers/misc/xiaomi_nodes/mi_mempool.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..df9a9201f40b169aa32268309b29413ad9ff9298
+index 0000000000000000000000000000000000000000..e7ffbc1ea0a1cf6abdd6cb7bf28b86e4a3763b3e
 --- /dev/null
 +++ b/drivers/misc/xiaomi_nodes/mi_mempool.c
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,212 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MiCode bixi-v-oss mi-perf/mi_mempool, adapted to the KG6 frozen-page
 + * allocator. Single-node, order zero. The reserve owns ordinary referenced
@@ -229,6 +242,7 @@ index 0000000000000000000000000000000000000000..df9a9201f40b169aa32268309b29413a
 +{
 +	struct page *page;
 +	struct task_struct *leader;
++	bool registered;
 +	char name[TASK_COMM_LEN];
 +
 +	if (!READ_ONCE(mi6_pool) || *out || !READ_ONCE(mi_nr) ||
@@ -237,7 +251,8 @@ index 0000000000000000000000000000000000000000..df9a9201f40b169aa32268309b29413a
 +		return;
 +	leader = current->group_leader;
 +	get_task_comm(name, leader);
-+	if (!mi_pool_match(__kuid_val(current_uid()), name,
++	registered = mi6_registered(MI_POOL_ALLOC, current);
++	if (!registered && !mi_pool_match(__kuid_val(current_uid()), name,
 +			   READ_ONCE(current->signal->oom_score_adj)))
 +		return;
 +	page = mi_pool_take(false);
@@ -253,6 +268,8 @@ index 0000000000000000000000000000000000000000..df9a9201f40b169aa32268309b29413a
 +	}
 +	*out = page;
 +	mi6_count(MI6_HIT);
++	if (registered)
++		mi6_count(MI6_POOL_GPU);
 +}
 +
 +static unsigned long mi_pool_count(struct shrinker *s, struct shrink_control *sc)
@@ -687,6 +704,155 @@ index 0000000000000000000000000000000000000000..b29c77c6c6e6c639741f57bb89d3f64c
 +}
 +module_init(mi_proc_exit_init);
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/xiaomi_nodes/mi_services.h b/drivers/misc/xiaomi_nodes/mi_services.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..74dea056e201c3d8362f789eaf3b53b26c293c61
+--- /dev/null
++++ b/drivers/misc/xiaomi_nodes/mi_services.h
+@@ -0,0 +1,143 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* MiCode dash-w-oss drivers/staging/binder_prio/binder_prio.c
++ * Three Binder service registration nodes, plus the KG6 allocator bridge.
++ * Included by mi6.c. Keep PID objects, not reusable numeric identities.
++ */
++#include <linux/cred.h>
++#include <linux/kobject.h>
++#include <linux/pid.h>
++#include <linux/sched/signal.h>
++#include <linux/sysctl.h>
++#include <linux/sysfs.h>
++
++struct mi6_identity {
++	struct pid *pid;
++};
++static struct mi6_identity mi_ids[MI_ROLE_COUNT];
++static DEFINE_SPINLOCK(mi_id_lock);
++
++static int mi6_id_set(struct mi6_identity *id, int nr)
++{
++	struct pid *next = NULL, *old;
++	unsigned long flags;
++
++	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
++		return -EPERM;
++	if (nr < 0)
++		return -EINVAL;
++	if (nr) {
++		next = find_get_pid(nr);
++		if (!next || !pid_has_task(next, PIDTYPE_TGID)) {
++			put_pid(next);
++			return -ESRCH;
++		}
++	}
++	spin_lock_irqsave(&mi_id_lock, flags);
++	old = id->pid;
++	WRITE_ONCE(id->pid, next);
++	spin_unlock_irqrestore(&mi_id_lock, flags);
++	put_pid(old);
++	if (nr)
++		mi6_count(MI6_REGISTER);
++	return 0;
++}
++
++static int mi6_id_get(struct mi6_identity *id)
++{
++	unsigned long flags;
++	int nr = 0;
++
++	spin_lock_irqsave(&mi_id_lock, flags);
++	if (id->pid && pid_has_task(id->pid, PIDTYPE_TGID))
++		nr = pid_vnr(id->pid);
++	spin_unlock_irqrestore(&mi_id_lock, flags);
++	return nr;
++}
++
++bool mi6_registered(enum mi6_role role, struct task_struct *task)
++{
++	unsigned long flags;
++	bool same;
++
++	if ((unsigned int)role >= MI_ROLE_COUNT || !task)
++		return false;
++	/* Avoid taking a lock on unrelated transactions. */
++	if (READ_ONCE(mi_ids[role].pid) != task_tgid(task))
++		return false;
++	spin_lock_irqsave(&mi_id_lock, flags);
++	same = mi_ids[role].pid && mi_ids[role].pid == task_tgid(task);
++	spin_unlock_irqrestore(&mi_id_lock, flags);
++	return same;
++}
++
++#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
++static int mi6_id_ctl(const struct ctl_table *ctl, int write,
++		      void *buffer, size_t *len, loff_t *pos)
++{
++	struct mi6_identity *id = ctl->data;
++	int nr = mi6_id_get(id);
++	struct ctl_table tmp = *ctl;
++	int ret;
++
++	tmp.data = &nr;
++	if (write && (!*len || *pos))
++		return -EINVAL;
++	ret = proc_dointvec_minmax(&tmp, write, buffer, len, pos);
++	if (ret || !write)
++		return ret;
++	return mi6_id_set(id, nr);
++}
++
++#define MI_SERVICE(name, role) { .procname = name, .data = &mi_ids[role], \
++	.maxlen = sizeof(int), .mode = 0600, .proc_handler = mi6_id_ctl, \
++	.extra1 = SYSCTL_ZERO, .extra2 = SYSCTL_INT_MAX }
++static const struct ctl_table mi6_services[] = {
++	MI_SERVICE("gallocator_pid", MI_GALLOC),
++	MI_SERVICE("composer_pid", MI_COMPOSER),
++	MI_SERVICE("arm_mali_pid", MI_MALI),
++};
++#undef MI_SERVICE
++#endif
++
++#ifdef CONFIG_ROTHKO_MI_MEMPOOL
++static ssize_t pids_show(struct kobject *k, struct kobj_attribute *a, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", mi6_id_get(&mi_ids[MI_POOL_ALLOC]));
++}
++
++static ssize_t pids_store(struct kobject *k, struct kobj_attribute *a,
++			  const char *buf, size_t n)
++{
++	int nr, ret;
++
++	if (!n || n > 16 || memchr(buf, 0, n) || kstrtoint(buf, 10, &nr))
++		return -EINVAL;
++	ret = mi6_id_set(&mi_ids[MI_POOL_ALLOC], nr);
++	return ret ? ret : (ssize_t)n;
++}
++static struct kobj_attribute mi6_pids = __ATTR(pids, 0600, pids_show, pids_store);
++#endif
++
++static int __init mi6_service_init(void)
++{
++#ifdef CONFIG_ROTHKO_MI_MEMPOOL
++	struct kobject *obj;
++	int ret;
++#endif
++#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
++	if (!register_sysctl("binder_prio", mi6_services))
++		return -ENOMEM;
++#endif
++#ifdef CONFIG_ROTHKO_MI_MEMPOOL
++	obj = kobject_create_and_add("mi_mempool", kernel_kobj);
++	if (!obj)
++		return -ENOMEM;
++	ret = sysfs_create_file(obj, &mi6_pids.attr);
++	if (ret) {
++		kobject_put(obj);
++		return ret;
++	}
++#endif
++	return 0;
++}
++late_initcall(mi6_service_init);
 diff --git a/drivers/misc/xiaomi_nodes/unfairmem.c b/drivers/misc/xiaomi_nodes/unfairmem.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..9d0b674c31bb23b8b6debeeb42c25c75426e7179
@@ -881,7 +1047,7 @@ index 0000000000000000000000000000000000000000..9d0b674c31bb23b8b6debeeb42c25c75
 +module_init(unfair_mem_init);
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/misc/xiaomi_nodes/xiaomi_metis.c b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
-index 5137437a725cd2dbf35910f4e835733dc735b3d8..1ac86097582ff6f23253b8da415d295debe7abfa 100644
+index 5137437a725cd2dbf35910f4e835733dc735b3d8..2b0a08bc73fe7faf1ecf51cb014d17b4fbb431e4 100644
 --- a/drivers/misc/xiaomi_nodes/xiaomi_metis.c
 +++ b/drivers/misc/xiaomi_nodes/xiaomi_metis.c
 @@ -20,6 +20,7 @@
@@ -892,7 +1058,7 @@ index 5137437a725cd2dbf35910f4e835733dc735b3d8..1ac86097582ff6f23253b8da415d295d
  #include <linux/bitops.h>
  #include <linux/cpufreq.h>
  #include <linux/jiffies.h>
-@@ -1099,29 +1100,95 @@ static void metis_futex_clear_owner_art_mutex(int tid)
+@@ -1099,29 +1100,121 @@ static void metis_futex_clear_owner_art_mutex(int tid)
  }
  
  /* ---- Binder hooks (stock do_set_binder_vip @ 0x954) ---- */
@@ -915,24 +1081,50 @@ index 5137437a725cd2dbf35910f4e835733dc735b3d8..1ac86097582ff6f23253b8da415d295d
 +	       (!strcmp(dst, "composer@3.4-se") || !strncmp(dst, "composer", 8));
 +}
 +
++/* Preserve MiCode's distinct allocator path. Only a registered
++ * destination can use it. A normal sender cannot request RT priority.
++ */
++static bool mi_graphics_route(const char *src, bool composer, bool allocator,
++			      bool mali, bool rt, bool main_thread)
++{
++	if (allocator && (composer || !strcmp(src, "surfaceflinger") ||
++			  !strcmp(src, "com.miui.home") || !strcmp(src, "ndroid.systemui") ||
++			  !strcmp(src, ".globallauncher")))
++		return true;
++	return mali && rt && main_thread;
++}
++
 +static bool mi_ui_binder(struct task_struct *caller, struct task_struct *target)
 +{
 +	char src[TASK_COMM_LEN], thread[TASK_COMM_LEN], dst[TASK_COMM_LEN];
-+	bool match = false;
++	bool match = false, rt, allocator, mali;
++	unsigned int policy;
 +
-+	if (!READ_ONCE(mi6_binder) ||
-+	    (READ_ONCE(caller->policy) != SCHED_FIFO &&
-+	     READ_ONCE(caller->policy) != SCHED_RR))
++	if (!READ_ONCE(mi6_binder))
 +		return false;
++	policy = READ_ONCE(caller->policy);
++	rt = policy == SCHED_FIFO || policy == SCHED_RR;
 +	rcu_read_lock();
 +	if (pid_alive(caller) && pid_alive(target) &&
 +	    !(READ_ONCE(caller->flags) & (PF_EXITING | PF_KTHREAD)) &&
 +	    !(READ_ONCE(target->flags) & (PF_EXITING | PF_KTHREAD))) {
++		allocator = mi6_registered(MI_GALLOC, target);
++		mali = rt && target->pid == target->tgid && mi6_registered(MI_MALI, target);
++		if (!rt && !allocator)
++			goto done;
 +		get_task_comm(src, caller->group_leader);
-+		get_task_comm(thread, caller);
-+		get_task_comm(dst, target->group_leader);
-+		match = mi_ui_route(src, thread, dst);
++		match = mi_graphics_route(src,
++				allocator && mi6_registered(MI_COMPOSER, caller),
++				allocator, mali, rt, target->pid == target->tgid);
++		if (match) {
++			mi6_count(MI6_GPU);
++		} else if (rt) {
++			get_task_comm(thread, caller);
++			get_task_comm(dst, target->group_leader);
++			match = mi_ui_route(src, thread, dst);
++		}
 +	}
++done:
 +	rcu_read_unlock();
 +	return match;
 +}
@@ -1062,10 +1254,10 @@ index 1c305f9d88886d45164a1c09836016d9adcabfc2..255027d9e9ac6c625c8b558748979ce2
  module_init(xiaomi_proc_nodes_init);
 diff --git a/include/linux/rothko_mi6.h b/include/linux/rothko_mi6.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..32f95d852d71679972ae01c2b39a249379dbb0ab
+index 0000000000000000000000000000000000000000..baa572cf747f62536b5730729e59b7c6f3d4641d
 --- /dev/null
 +++ b/include/linux/rothko_mi6.h
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,28 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_ROTHKO_MI6_H
 +#define _LINUX_ROTHKO_MI6_H
@@ -1076,7 +1268,7 @@ index 0000000000000000000000000000000000000000..32f95d852d71679972ae01c2b39a2493
 +	MI6_SCENE, MI6_WMARK, MI6_EXIT, MI6_BINDER,
 +	MI6_REFILL, MI6_HIT, MI6_DRAIN, MI6_STOCK,
 +	MI6_QUEUED, MI6_RETRIED, MI6_FREED, MI6_BUSY,
-+	MI6_LIMIT, MI6_BOOST, MI6_EVENTS
++	MI6_LIMIT, MI6_BOOST, MI6_REGISTER, MI6_GPU, MI6_POOL_GPU, MI6_EVENTS
 +};
 +extern atomic64_t mi6_counts[MI6_EVENTS];
 +extern bool mi6_scene, mi6_exit, mi6_binder, mi6_pool, mi6_retry;
@@ -1086,6 +1278,11 @@ index 0000000000000000000000000000000000000000..32f95d852d71679972ae01c2b39a2493
 +	atomic64_inc(&mi6_counts[id]);
 +}
 +
++struct task_struct;
++enum mi6_role {
++	MI_GALLOC, MI_COMPOSER, MI_MALI, MI_POOL_ALLOC, MI_ROLE_COUNT
++};
++bool mi6_registered(enum mi6_role role, struct task_struct *task);
 +void mi_pool_toggle(void);
 +unsigned long mi6_scene_mark(unsigned long mark, unsigned long floor);
 +#endif

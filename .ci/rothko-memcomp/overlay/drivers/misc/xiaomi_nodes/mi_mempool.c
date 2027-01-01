@@ -68,6 +68,7 @@ static void mi_mempool_alloc_reclaim(void *unused, gfp_t mask, int order,
 {
 	struct page *page;
 	struct task_struct *leader;
+	bool registered;
 	char name[TASK_COMM_LEN];
 
 	if (!READ_ONCE(mi6_pool) || *out || !READ_ONCE(mi_nr) ||
@@ -76,7 +77,8 @@ static void mi_mempool_alloc_reclaim(void *unused, gfp_t mask, int order,
 		return;
 	leader = current->group_leader;
 	get_task_comm(name, leader);
-	if (!mi_pool_match(__kuid_val(current_uid()), name,
+	registered = mi6_registered(MI_POOL_ALLOC, current);
+	if (!registered && !mi_pool_match(__kuid_val(current_uid()), name,
 			   READ_ONCE(current->signal->oom_score_adj)))
 		return;
 	page = mi_pool_take(false);
@@ -92,6 +94,8 @@ static void mi_mempool_alloc_reclaim(void *unused, gfp_t mask, int order,
 	}
 	*out = page;
 	mi6_count(MI6_HIT);
+	if (registered)
+		mi6_count(MI6_POOL_GPU);
 }
 
 static unsigned long mi_pool_count(struct shrinker *s, struct shrink_control *sc)

@@ -51,7 +51,7 @@ config ROTHKO_MI_MEMPOOL
 
 config ROTHKO_MI_BINDER_PRIO
 	bool "MiCode Binder animation priority via Metis"
-	depends on ROTHKO_MI6 && ROTHKO_METIS=y
+	depends on ROTHKO_MI6 && ROTHKO_METIS=y && SYSCTL
 
 config ROTHKO_MI_ASYNC_RECLAIM
 	bool "MiCode bounded asynchronous rmap retry"

@@ -40,19 +40,32 @@ module_param_cb(mi_mempool, &mi6_pool_ops, &mi6_pool, 0644);
 module_param_named(mi_async_reclaim, mi6_retry, bool, 0644);
 #endif
 
+#if defined(CONFIG_ROTHKO_MI_BINDER_PRIO) || defined(CONFIG_ROTHKO_MI_MEMPOOL)
+#include "mi_services.h"
+#endif
+
 static int mi6_show(struct seq_file *m, void *data)
 {
 	static const char * const names[] = {
 		"scene_start", "watermark_hits", "exit_nice", "binder_hints",
 		"pool_refill", "pool_hits", "pool_drain", "pool_pages",
 		"retry_queued", "retry_completed", "retry_reclaimed", "retry_full",
-		"limit_updates", "boost_updates",
+		"limit_updates", "boost_updates", "service_registrations",
+		"binder_graphics", "pool_graphics",
 	};
 	unsigned int i;
 
 	BUILD_BUG_ON(ARRAY_SIZE(names) != MI6_EVENTS);
 	for (i = 0; i < MI6_EVENTS; ++i)
 		seq_printf(m, "%s=%lld\n", names[i], atomic64_read(&mi6_counts[i]));
+#ifdef CONFIG_ROTHKO_MI_BINDER_PRIO
+	seq_printf(m, "allocator_ready=%d\ncomposer_ready=%d\nmali_ready=%d\n",
+		   !!mi6_id_get(&mi_ids[MI_GALLOC]), !!mi6_id_get(&mi_ids[MI_COMPOSER]),
+		   !!mi6_id_get(&mi_ids[MI_MALI]));
+#endif
+#ifdef CONFIG_ROTHKO_MI_MEMPOOL
+	seq_printf(m, "pool_allocator_ready=%d\n", !!mi6_id_get(&mi_ids[MI_POOL_ALLOC]));
+#endif
 	return 0;
 }
 

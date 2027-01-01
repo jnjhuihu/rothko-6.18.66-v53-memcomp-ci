@@ -123,7 +123,7 @@ static int freq_qos_update_request(struct freq_qos_request *r,int cap){
 for file,names in [
  (p/'unfairmem.c','mi_scene_reduce mi_scene_parse'),
  (p/'mi_proc_exit.c','extend_mmput_handler'),
- (p/'xiaomi_metis.c','mi_ui_route'),
+ (p/'xiaomi_metis.c','mi_ui_route mi_graphics_route'),
  (p/'mi_mempool.c','mi_pool_match mi_pool_allowed'),
  (k/'mm/mi_async_reclaim.h','mi_retry_eligible mi_retry_enqueue'),
  (p/'mi_powersave.c','mi_parse_limits mi_freq_index mi_cap mi_power_update')]:
@@ -155,6 +155,12 @@ int main(void){
  assert(!mi_ui_route("com.miui.home","RenderThread","other"));
  assert(!mi_ui_route("com.miui.home2","RenderThread","surfaceflinger"));
  puts("PASS Binder direction and exact UI match");
+ for(int i=0;i<64;i++){
+  const char *src=(i&32)?"surfaceflinger":"other";
+  bool match=mi_graphics_route(src,i&1,i&2,i&4,i&8,i&16);
+  assert(match==(((i&2)&&((i&1)||(i&32)))||((i&28)==28)));
+ }
+ puts("PASS 64 Binder allocator, composer and Mali routing decisions");
  for(unsigned m=0;m<8192;m++)for(int ord=0;ord<2;ord++)for(int mt=0;mt<2;mt++)
   assert(mi_pool_allowed(m,ord,mt)==(m==1&&!ord&&!mt));
  assert(mi_pool_match(1000,"system_server",-900)&&!mi_pool_match(12000,"system_server",-900));

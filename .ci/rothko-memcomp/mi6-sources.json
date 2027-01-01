@@ -58,5 +58,11 @@
     "branch": "piano-w-oss",
     "sha256": "02e678fe26af0bfabd483c6bb10135ec2bfe42180afb6e9bf0700f928d1d0362",
     "git_blob": "1c2fb4265503769f36a853fcc40bb48e3bffe7ec"
+  },
+  "dash-w-oss/binder_prio.c": {
+    "sha256": "a817cc0b1ef4ff781d64589e1f1ef933798023ecd55323816e8180674ec8c9af",
+    "branch": "dash-w-oss",
+    "upstream": "https://github.com/MiCode/MTK_kernel_device_modules/blob/9c6256406e2afb9c316fe3be05a66c1eaa88d900/drivers/staging/binder_prio/binder_prio.c",
+    "git_blob": "cd19f4793c2f88c59e6f5a9b2af909ddcf908f82"
   }
 }

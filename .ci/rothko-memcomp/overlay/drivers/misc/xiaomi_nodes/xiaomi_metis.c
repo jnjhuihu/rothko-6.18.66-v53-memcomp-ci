@@ -1119,24 +1119,50 @@ static bool mi_ui_route(const char *src, const char *thread, const char *dst)
 	       (!strcmp(dst, "composer@3.4-se") || !strncmp(dst, "composer", 8));
 }
 
+/* Preserve MiCode's distinct allocator path. Only a registered
+ * destination can use it. A normal sender cannot request RT priority.
+ */
+static bool mi_graphics_route(const char *src, bool composer, bool allocator,
+			      bool mali, bool rt, bool main_thread)
+{
+	if (allocator && (composer || !strcmp(src, "surfaceflinger") ||
+			  !strcmp(src, "com.miui.home") || !strcmp(src, "ndroid.systemui") ||
+			  !strcmp(src, ".globallauncher")))
+		return true;
+	return mali && rt && main_thread;
+}
+
 static bool mi_ui_binder(struct task_struct *caller, struct task_struct *target)
 {
 	char src[TASK_COMM_LEN], thread[TASK_COMM_LEN], dst[TASK_COMM_LEN];
-	bool match = false;
+	bool match = false, rt, allocator, mali;
+	unsigned int policy;
 
-	if (!READ_ONCE(mi6_binder) ||
-	    (READ_ONCE(caller->policy) != SCHED_FIFO &&
-	     READ_ONCE(caller->policy) != SCHED_RR))
+	if (!READ_ONCE(mi6_binder))
 		return false;
+	policy = READ_ONCE(caller->policy);
+	rt = policy == SCHED_FIFO || policy == SCHED_RR;
 	rcu_read_lock();
 	if (pid_alive(caller) && pid_alive(target) &&
 	    !(READ_ONCE(caller->flags) & (PF_EXITING | PF_KTHREAD)) &&
 	    !(READ_ONCE(target->flags) & (PF_EXITING | PF_KTHREAD))) {
+		allocator = mi6_registered(MI_GALLOC, target);
+		mali = rt && target->pid == target->tgid && mi6_registered(MI_MALI, target);
+		if (!rt && !allocator)
+			goto done;
 		get_task_comm(src, caller->group_leader);
-		get_task_comm(thread, caller);
-		get_task_comm(dst, target->group_leader);
-		match = mi_ui_route(src, thread, dst);
+		match = mi_graphics_route(src,
+				allocator && mi6_registered(MI_COMPOSER, caller),
+				allocator, mali, rt, target->pid == target->tgid);
+		if (match) {
+			mi6_count(MI6_GPU);
+		} else if (rt) {
+			get_task_comm(thread, caller);
+			get_task_comm(dst, target->group_leader);
+			match = mi_ui_route(src, thread, dst);
+		}
 	}
+done:
 	rcu_read_unlock();
 	return match;
 }
